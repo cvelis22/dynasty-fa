@@ -1065,16 +1065,36 @@ async function cNominate(body) {
     pickedBox.innerHTML = `
       <div class="picked">
         ${resultRow(picked.p, picked.kind === 'nfl' ? 'Adds to pool' : 'Free agent', 'noop', {})}
-        <label>Nominated by<select id="nomTeam"><option value="">(commissioner)</option>
+        <label>Nominated by<select id="nomTeam"><option value="">Pick a team…</option>
           ${teams.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select></label>
+        <div class="row2">
+          <label>Opening bid: years<select id="nomYears">${range(S.settings.min_years, S.settings.max_years).map((y) => `<option value="${y}">${yrs(y)}</option>`).join('')}</select></label>
+          <label>Per year (${esc(MONEY)})<input id="nomAnnual" type="number" inputmode="numeric" min="${S.settings.min_annual_amount}" step="${S.settings.whole_amounts ? 1 : 'any'}" value="1"></label>
+        </div>
+        <p class="muted small" id="nomOpen"></p>
         <button class="primary big" type="button" data-action="nom-go">Nominate ${esc(picked.p.name)}</button>
       </div>`;
+    const openLine = () => {
+      const t = S.teams[body.querySelector('#nomTeam').value];
+      const y = Number(body.querySelector('#nomYears').value);
+      const amt = Number(body.querySelector('#nomAnnual').value) || 0;
+      const cap = S.caps?.[t?.id];
+      body.querySelector('#nomOpen').textContent = t
+        ? `${t.name} opens the bidding at ${dealText(amt, y)}${cap && !isMinDeal(y, amt) ? ` · their Max Offer is ${money(cap.max_offer)}` : ''}`
+        : '';
+    };
+    pickedBox.oninput = openLine;
+    pickedBox.onchange = openLine;
   };
   actions['nom-go'] = async () => {
     if (!picked?.p) return;
-    const playerId = picked.kind === 'pool' ? picked.p.id : await addFromNfl(picked.p);
     const teamId = body.querySelector('#nomTeam').value;
-    const { data, error } = await sb.rpc('nominate', { p_player_id: Number(playerId), p_team_id: teamId ? Number(teamId) : null });
+    if (!teamId) return toast('Pick which team is nominating.', 'bad');
+    const years = Number(body.querySelector('#nomYears').value);
+    const annual = Number(body.querySelector('#nomAnnual').value);
+    const playerId = picked.kind === 'pool' ? picked.p.id : await addFromNfl(picked.p);
+    picked = { kind: 'pool', p: { ...picked.p, id: playerId } };
+    const { data, error } = await sb.rpc('nominate', { p_player_id: Number(playerId), p_team_id: Number(teamId), p_years: years, p_annual: annual });
     if (error) return toast(errMsg(error), 'bad');
     toast(data.status === 'open' ? 'Nominated. The auction is live.' : 'Nominated. It\'s in the queue.', 'good');
     cNominate(body);
