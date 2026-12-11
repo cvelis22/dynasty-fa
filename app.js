@@ -1,0 +1,1432 @@
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+import { SUPABASE_URL, SUPABASE_KEY, LEAGUE_NAME, MONEY } from './config.js';
+import { ICONS, SILHOUETTE } from './icons.js';
+
+const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
+const app = document.getElementById('app');
+const nav = document.getElementById('nav');
+const banner = document.getElementById('banner');
+document.getElementById('leagueName').textContent = LEAGUE_NAME;
+document.title = LEAGUE_NAME;
+
+// S = app state
+const S = {
+  session: null, me: null, myTeam: null, myCap: null,
+  teams: {}, caps: {}, owners: {}, allProfiles: [],
+  settings: null, offset: 0, paused: false, resumesAt: null, live: null, unread: 0,
+};
+
+const AUCTION_SELECT =
+  'id,status,opened_at,ends_at,closed_at,created_at,nominated_by,review_note,' +
+  'player:players(id,name,position,nfl_team,age,sleeper_id),' +
+  'high:bids!auctions_high_bid_fk(id,team_id,years,annual_amount,contract_value,created_at)';
+
+const POS_ORDER = ['QB', 'RB', 'WR', 'TE', 'K'];
+// which positions can fill each lineup slot
+const SLOT_ELIGIBLE = {
+  QB: ['QB'], RB: ['RB'], WR: ['WR'], TE: ['TE'], K: ['K'], DEF: ['DEF'],
+  FLEX: ['RB', 'WR', 'TE'], WRRB_FLEX: ['RB', 'WR'], REC_FLEX: ['WR', 'TE'],
+  SUPER_FLEX: ['QB', 'RB', 'WR', 'TE'],
+};
+const SLOT_LABEL = { SUPER_FLEX: 'SF', WRRB_FLEX: 'W/R', REC_FLEX: 'W/T' };
+
+// ======================================================================
+// helpers
+// ======================================================================
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const num = (n, d = 2) => (n == null ? '—' : Number(n).toLocaleString(undefined, { maximumFractionDigits: d }));
+const money = (n) => (n == null ? '—' : (Number(n) < 0 ? '-' : '') + MONEY + num(Math.abs(Number(n))));
+const nowMs = () => Date.now() + S.offset;
+const teamName = (id) => (id ? S.teams[id]?.name || 'Unknown team' : '—');
+const ownerName = (teamId) => S.owners[teamId]?.full_name || '';
+const firstName = (full) => (full || '').trim().split(/\s+/)[0] || '';
+const when = (t) => (t ? new Date(t).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—');
+const yrs = (y) => `${y} yr${y > 1 ? 's' : ''}`;
+const contractText = (b) => (b ? `${money(b.annual_amount)}/${b.years}yr` : 'No bids yet');
+const STATUS = { queued: 'Up next', open: 'Live', pending_review: 'Awaiting approval', awarded: 'Signed', cancelled: 'Cancelled' };
+const range = (a, b) => Array.from({ length: Math.max(0, b - a + 1) }, (_, i) => a + i);
+const toLocalInput = (d) => { const t = new Date(d); return new Date(t - t.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
+const errMsg = (e) => e?.message || String(e);
+const myTeamId = () => S.me?.team_id;
+const isMinDeal = (years, annual) => Number(years) === 1 && Number(annual) === 1;
+const splitName = (n) => { const parts = String(n || '').trim().split(/\s+/); const first = parts.shift() || ''; return [first, parts.join(' ')]; };
+
+// Sleeper-style position chip
+const headshot = (p) => (p?.sleeper_id ? `https://sleepercdn.com/content/nfl/players/${encodeURIComponent(p.sleeper_id)}.jpg` : '');
+const pos = (p) => (p ? `<span class="pos pos-${esc(String(p).toUpperCase())}">${esc(p)}</span>` : '');
+const playerLine = (p) => `${pos(p?.position)}<span class="pmeta">${esc([p?.nfl_team, p?.age ? `Age ${p.age}` : ''].filter(Boolean).join(' · '))}</span>`;
+
+async function q(promise) {
+  const { data, error } = await promise;
+  if (error) throw error;
+  return data;
+}
+
+function toast(msg, kind = '') {
+  const el = document.createElement('div');
+  el.className = 'toast ' + kind;
+  el.textContent = msg;
+  document.getElementById('toasts').append(el);
+  setTimeout(() => el.remove(), 6000);
+}
+
+function countdownText(endsAt) {
+  if (!endsAt) return '';
+  let s = Math.floor((new Date(endsAt).getTime() - nowMs()) / 1000);
+  if (s <= 0) return 'Closing…';
+  const d = Math.floor(s / 86400); s %= 86400;
+  const h = Math.floor(s / 3600); s %= 3600;
+  const m = Math.floor(s / 60); s %= 60;
+  const p = (x) => String(x).padStart(2, '0');
+  return (d ? d + 'd ' : '') + `${p(h)}:${p(m)}:${p(s)}`;
+}
+function urgency(endsAt) {
+  const ms = new Date(endsAt).getTime() - nowMs();
+  return ms <= 0 ? 'done' : ms < 3600e3 ? 'hot' : ms < 24 * 3600e3 ? 'warm' : '';
+}
+const clock = (endsAt) => `<span class="clock ${urgency(endsAt)}" data-ends="${esc(endsAt)}">${countdownText(endsAt)}</span>`;
+
+setInterval(() => {
+  document.querySelectorAll('[data-ends]').forEach((el) => {
+    el.textContent = countdownText(el.dataset.ends);
+    el.className = 'clock ' + urgency(el.dataset.ends);
+  });
+}, 1000);
+
+function downloadCsv(filename, rows) {
+  const cell = (v) => { const s = String(v ?? ''); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  const csv = rows.map((r) => r.map(cell).join(',')).join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// ======================================================================
+// data
+// ======================================================================
+async function loadLeague() {
+  const [teams, caps, profiles] = await Promise.all([
+    q(sb.from('teams').select('*').order('sort_order')),
+    q(sb.from('team_caps').select('*')),
+    q(sb.from('profiles').select('id,team_id,full_name,email,phone,is_approved,is_commissioner')),
+  ]);
+  S.teams = Object.fromEntries(teams.map((t) => [t.id, t]));
+  S.caps = Object.fromEntries(caps.map((c) => [c.team_id, c]));
+  S.owners = Object.fromEntries(profiles.filter((p) => p.team_id).map((p) => [p.team_id, p]));
+  S.allProfiles = profiles;
+  S.myTeam = S.teams[myTeamId()] || null;
+  S.myCap = S.caps[myTeamId()] || null;
+}
+async function loadSettings() {
+  S.settings = await q(sb.from('league_settings').select('*').eq('id', 1).single());
+}
+async function syncClock() {
+  const t0 = Date.now();
+  const { data, error } = await sb.rpc('clock_status');
+  if (error || !data) return;
+  const t1 = Date.now();
+  S.offset = new Date(data.now).getTime() - (t0 + t1) / 2;
+  S.paused = data.paused;
+  S.resumesAt = data.resumes_at;
+  renderBanner();
+}
+async function loadUnread() {
+  const { count } = await sb.from('notifications').select('id', { count: 'exact', head: true }).is('read_at', null);
+  S.unread = count || 0;
+  renderNav();
+}
+
+function renderBanner() {
+  if (S.settings && !S.settings.bidding_open) {
+    banner.hidden = false;
+    banner.textContent = 'Bidding is currently closed by the commissioner.';
+  } else if (S.paused) {
+    banner.hidden = false;
+    banner.textContent = `Overnight pause: bidding reopens ${when(S.resumesAt)}.`;
+  } else {
+    banner.hidden = true;
+  }
+}
+
+let channel;
+function subscribeRealtime() {
+  if (channel) return;
+  let timer;
+  const bump = () => { clearTimeout(timer); timer = setTimeout(() => { S.live?.(); S.modalLive?.(); loadUnread(); }, 300); };
+  channel = sb
+    .channel('auction-live')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'auctions' }, bump)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'bids' }, bump)
+    .subscribe();
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && S.me?.is_approved) {
+    syncClock(); loadUnread(); S.live?.(); S.modalLive?.();
+  }
+});
+
+// ======================================================================
+// startup + routing
+// ======================================================================
+async function boot() {
+  const { data } = await sb.auth.getSession();
+  S.session = data.session;
+  sb.auth.onAuthStateChange((event, session) => {
+    S.session = session;
+    if (event === 'SIGNED_OUT') setTimeout(start, 0);
+  });
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+  window.addEventListener('hashchange', route);
+  setInterval(() => S.me?.is_approved && syncClock(), 5 * 60 * 1000);
+  start();
+}
+
+async function start() {
+  S.live = null;
+  if (!S.session) { S.me = null; renderNav(); banner.hidden = true; return renderTeamPicker(); }
+  try {
+    S.me = await q(sb.from('profiles').select('*').eq('id', S.session.user.id).single());
+  } catch (e) {
+    app.innerHTML = `<div class="card error">Couldn't load your account: ${esc(errMsg(e))}
+      <button class="ghost wide" data-action="sign-out">Sign out</button></div>`;
+    return;
+  }
+  if (!S.me.is_approved) { renderNav(); return renderPending(); }
+  await Promise.all([loadLeague(), loadSettings(), syncClock()]);
+  renderBanner();
+  subscribeRealtime();
+  loadUnread();
+  resyncPush();
+  route();
+}
+
+function route() {
+  if (!S.me?.is_approved) return;
+  const parts = location.hash.replace(/^#\/?/, '').split('/');
+  let tab = parts[0] || 'auctions';
+  if (tab === 'board') tab = 'auctions';
+  if (tab === 'team' || tab === 'teams') tab = 'depth';
+  let popup = null;
+  if (tab === 'a') { popup = Number(parts[1]); tab = 'auctions'; parts[1] = 'live'; }
+  if (modalId && popup !== modalId) closeAuction();
+  S.live = null;
+  document.body.classList.toggle('madden', tab === 'auctions');
+  const leagueView = tab === 'depth' && (parts[1] === 'league' || (!parts[1] && depthMode === 'league'));
+  document.body.classList.toggle('wide', leagueView);
+  document.body.classList.toggle('teamwide', tab === 'depth' && !leagueView);
+  renderNav(tab);
+  window.scrollTo(0, 0);
+  const views = {
+    auctions: () => viewAuctions(parts[1] || 'live'),
+    depth: () => (parts[1] === 'league' || (!parts[1] && depthMode === 'league') ? viewLeague() : viewDepth(Number(parts[1]) || myTeamId())),
+    my: viewMy,
+    me: viewMe,
+    commish: () => viewCommish(parts[1] || 'review'),
+  };
+  (views[tab] || views.auctions)().then(() => { if (popup) openAuction(popup); }).catch((e) => {
+    app.innerHTML = `<div class="card error">Something went wrong: ${esc(errMsg(e))}</div>`;
+  });
+}
+
+let activeTab = 'auctions';
+function renderNav(tab) {
+  if (tab) activeTab = tab;
+  if (!S.me?.is_approved) { nav.hidden = true; return; }
+  nav.hidden = false;
+  const tabs = [
+    ['auctions', '#/auctions', ICONS.gavel, 'Auctions'],
+    ['depth', '#/depth', ICONS.clipboard, 'Depth Chart'],
+    ['my', '#/my', ICONS.bids, 'My Bids'],
+    ['me', '#/me', ICONS.bell, 'Alerts'],
+  ];
+  tabs.push(['commish', '#/commish', ICONS.gear, 'Commish']);
+  const isActive = (k) => k === activeTab;
+  nav.innerHTML = tabs.map(([k, href, icon, label]) =>
+    `<a href="${href}" class="${isActive(k) ? 'active' : ''}"><span class="ico">${icon}${k === 'me' && S.unread ? `<i class="dot">${S.unread}</i>` : ''}</span>${label}</a>`
+  ).join('');
+}
+
+// ======================================================================
+// SIGN IN: "Which team do you run?" -> Next -> set up or sign in
+// ======================================================================
+async function renderTeamPicker(selected = '') {
+  document.body.classList.remove('madden');
+  app.innerHTML = `<div class="card auth"><p class="empty">Loading teams…</p></div>`;
+  const { data: teams, error } = await sb.rpc('signup_teams');
+  if (error) { app.innerHTML = `<div class="card auth error">Couldn't load teams: ${esc(errMsg(error))}</div>`; return; }
+  app.innerHTML = `
+    <div class="card auth">
+      <img class="authlogo" src="icons/icon-192.png" alt="">
+      <h1>${esc(LEAGUE_NAME)}</h1>
+      <p class="muted">Free agency auction</p>
+      <form id="pickForm">
+        <label>Which team do you run?
+          <select name="team" required>
+            <option value="">Choose your team…</option>
+            ${teams.map((t) => `<option value="${t.id}" ${String(t.id) === String(selected) ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}
+          </select>
+        </label>
+        <button class="primary big" ${selected ? '' : 'disabled'}>Next</button>
+      </form>
+    </div>`;
+  const form = document.getElementById('pickForm');
+  const btn = form.querySelector('button');
+  form.team.onchange = () => { btn.disabled = !form.team.value; };
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const t = teams.find((x) => String(x.id) === form.team.value);
+    if (!t) return;
+    t.claimed ? renderSignIn(t) : renderSetup(t);
+  };
+}
+
+function renderSetup(team) {
+  app.innerHTML = `
+    <div class="card auth">
+      <a href="#" class="back" data-action="pick-team" data-id="${team.id}">← Change team</a>
+      <div class="teamhdr">${esc(team.name)}</div>
+      <form id="setupForm">
+        <label>Full name<input name="full_name" required autocomplete="name" maxlength="60"></label>
+        <label>Phone number<input name="phone" type="tel" required autocomplete="tel" inputmode="tel"></label>
+        <label>Email address<input name="email" type="email" required autocomplete="email"></label>
+        <label>Create a password<input name="password" type="password" required minlength="6" autocomplete="new-password"></label>
+        <label>Confirm password<input name="password2" type="password" required minlength="6" autocomplete="new-password"></label>
+        <button class="primary big">Create my login</button>
+      </form>
+    </div>`;
+  const form = document.getElementById('setupForm');
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (form.password.value !== form.password2.value) return toast("Passwords don't match.", 'bad');
+    const btn = form.querySelector('button');
+    btn.disabled = true;
+    const { data, error } = await sb.auth.signUp({
+      email: form.email.value.trim(),
+      password: form.password.value,
+      options: { data: { team_id: team.id, full_name: form.full_name.value.trim(), phone: form.phone.value.trim() } },
+    });
+    btn.disabled = false;
+    if (error) {
+      const m = errMsg(error);
+      return toast(/database error/i.test(m) ? 'Couldn\'t create your login. Someone may have just claimed this team. Ask the commissioner.' : m, 'bad');
+    }
+    if (!data.session) return toast('Check your email to confirm, then come back and sign in.');
+    S.session = data.session;
+    start();
+  };
+}
+
+function renderSignIn(team) {
+  app.innerHTML = `
+    <div class="card auth">
+      <a href="#" class="back" data-action="pick-team" data-id="${team.id}">← Change team</a>
+      <div class="teamhdr">${esc(team.name)}</div>
+      <form id="signinForm">
+        <label>Email address<input name="email" type="email" required autocomplete="email"></label>
+        <label>Password<input name="password" type="password" required autocomplete="current-password"></label>
+        <button class="primary big">Sign in</button>
+      </form>
+    </div>`;
+  const form = document.getElementById('signinForm');
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = form.querySelector('button');
+    btn.disabled = true;
+    const { data, error } = await sb.auth.signInWithPassword({ email: form.email.value.trim(), password: form.password.value });
+    if (error) { btn.disabled = false; return toast(/invalid/i.test(errMsg(error)) ? 'Wrong email or password.' : errMsg(error), 'bad'); }
+    const { data: prof } = await sb.from('profiles').select('team_id').eq('id', data.user.id).single();
+    if (prof?.team_id !== team.id) {
+      await sb.auth.signOut();
+      btn.disabled = false;
+      return toast(`That login isn't linked to ${team.name}.`, 'bad');
+    }
+    S.session = data.session;
+    start();
+  };
+}
+
+function renderPending() {
+  document.body.classList.remove('madden');
+  app.innerHTML = `
+    <div class="card auth">
+      <h1>You're in line${S.me.full_name ? `, ${esc(firstName(S.me.full_name))}` : ''}!</h1>
+      <p>The commissioner needs to confirm you run this team. You'll get in as soon as they approve you.</p>
+      <p class="muted small">${esc(S.me.email)}</p>
+      <button class="primary big" data-action="recheck">Check again</button>
+      <button class="ghost" data-action="sign-out">Sign out</button>
+    </div>`;
+}
+
+// ======================================================================
+// AUCTIONS (Madden Mobile style)
+// ======================================================================
+let auctionPosFilter = 'ALL';
+
+async function viewAuctions(sub) {
+  S.live = () => viewAuctions(sub);
+  await loadLeague();
+  const statuses = { live: ['open'], next: ['queued'], results: ['pending_review', 'awarded'] }[sub] || ['open'];
+  const [auctions, mine, counts] = await Promise.all([
+    q(sb.from('auctions').select(AUCTION_SELECT).in('status', statuses).order('id', { ascending: false }).limit(sub === 'results' ? 60 : 200)),
+    q(sb.from('bids').select('auction_id').eq('team_id', myTeamId())),
+    q(sb.from('auctions').select('status').in('status', ['open', 'queued'])),
+  ]);
+  if (activeTab !== 'auctions') return;
+  const myIds = new Set(mine.map((b) => b.auction_id));
+  let list = auctions;
+  if (sub === 'live') list.sort((x, y) => new Date(x.ends_at) - new Date(y.ends_at));
+  if (sub === 'next') list.sort((x, y) => x.id - y.id);
+  const shown = auctionPosFilter === 'ALL' ? list : list.filter((a) => a.player?.position === auctionPosFilter);
+  const cap = S.myCap;
+  const liveN = counts.filter((c) => c.status === 'open').length;
+  const nextN = counts.filter((c) => c.status === 'queued').length;
+
+  app.innerHTML = `
+    <div class="mhead">
+      <div class="mtitle">${ICONS.gavel}<span>AUCTIONS</span></div>
+      <div class="mwallet">
+        <span class="mpill" title="Roster"><span class="mpill-ico">▦</span>${cap ? `${filled(cap)}/${cap.roster_size}` : '—'}</span>
+        <span class="mpill coin" title="Max offer"><span class="mcoin">$</span>${cap ? num(cap.max_offer) : '—'}</span>
+      </div>
+    </div>
+    <div class="mtabs">
+      <a href="#/auctions/live" class="${sub === 'live' ? 'on' : ''}">LIVE <small>${liveN}</small></a>
+      <a href="#/auctions/next" class="${sub === 'next' ? 'on' : ''}">UP NEXT <small>${nextN}</small></a>
+      <a href="#/auctions/results" class="${sub === 'results' ? 'on' : ''}">RESULTS</a>
+    </div>
+    <div class="mfilters">
+      ${['ALL', ...POS_ORDER].map((p) => `<button class="mfilter ${p === auctionPosFilter ? 'on' : ''} ${p !== 'ALL' ? 'pf-' + p : ''}" data-action="pos-filter" data-pos="${p}">${p}</button>`).join('')}
+    </div>
+    ${shown.length
+      ? `<div class="mstrip">${shown.map((a) => maddenCard(a, myIds)).join('')}</div>`
+      : `<p class="empty">${sub === 'live' ? 'No live auctions right now.' : sub === 'next' ? 'Nothing in the queue.' : 'No results yet.'}</p>`}
+  `;
+}
+
+function maddenCard(a, myIds) {
+  const p = a.player || {};
+  const [first, last] = splitName(p.name);
+  const h = a.high;
+  const winning = h && h.team_id === myTeamId();
+  const ribbon = a.status === 'open'
+    ? (winning ? '<div class="mribbon win">WINNING</div>' : myIds.has(a.id) ? '<div class="mribbon out">OUTBID</div>' : '')
+    : a.status === 'awarded' ? '<div class="mribbon signed">SIGNED</div>'
+    : a.status === 'pending_review' ? '<div class="mribbon pend">CLOSED</div>' : '';
+  const timer = a.status === 'open'
+    ? `<span class="mclock">${ICONS.clock}</span>${clock(a.ends_at)}`
+    : a.status === 'queued' ? '<span class="muted">IN QUEUE</span>'
+    : `<span class="muted">${esc(STATUS[a.status].toUpperCase())}</span>`;
+  return `
+    <a class="mcard tint-${esc(p.position || 'X')}" href="#/a/${a.id}" data-action="open-auction" data-id="${a.id}">
+      <div class="mframe">
+        <div class="mart ${headshot(p) ? 'has-img' : ''}">
+          ${SILHOUETTE}
+          ${headshot(p) ? `<img class="mphoto" src="${headshot(p)}" alt="" loading="lazy" onerror="this.parentNode.classList.remove('has-img');this.remove()">` : ''}
+          <span class="mteam">${esc(p.nfl_team || '')}</span>
+          ${ribbon}
+        </div>
+        <div class="mplate">
+          <span class="mfirst">${esc(first)}</span>
+          <span class="mlast">${esc(last || first)}</span>
+        </div>
+        <div class="mhex"><b>${esc(p.position || '')}</b><small>${p.age ? 'AGE ' + esc(p.age) : ''}</small></div>
+      </div>
+      <div class="mtimer">${timer}</div>
+      <div class="mrow blue"><span>HIGH BID</span><b>${h ? `${money(h.annual_amount)}/${h.years}yr` : '---'}</b></div>
+      <div class="mrow dark"><span>VALUE</span><b>${h ? num(h.contract_value) : '---'}</b></div>
+      <div class="mrow blue"><span>LEADER</span><b class="mleader">${h ? esc(teamName(h.team_id)) : '---'}</b></div>
+    </a>`;
+}
+
+// ======================================================================
+// BID POP-UP: bid history on top (newest first), then the bid box
+// ======================================================================
+const LOW_BID = 'Bid is not higher than current winner. Place higher bid or move on.';
+const stamp = (t) => new Date(t).toLocaleString([], { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+let modalId = null;
+
+function closeAuction() {
+  modalId = null;
+  S.modalLive = null;
+  document.getElementById('modal')?.remove();
+  document.body.classList.remove('modal-open');
+  if (location.hash.startsWith('#/a/')) history.replaceState(null, '', '#/auctions');
+}
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && modalId) closeAuction(); });
+
+function bidLog(a, bids, commish) {
+  if (!bids.length) return '<p class="bidempty">No bids yet.</p>';
+  const canVoid = commish && ['open', 'pending_review'].includes(a.status);
+  return `
+    <div class="bidrow bidhdr"><span>DATE / TIME · TEAM</span><span>BID</span><span>VALUE</span></div>
+    ${bids.map((b) => `
+      <div class="bidrow ${b.id === a.high?.id ? 'top' : ''} ${b.team_id === myTeamId() ? 'me' : ''}">
+        <span class="bwho"><span class="bwhen">${stamp(b.created_at)}</span><b class="bteam">${esc(teamName(b.team_id))}</b></span>
+        <span class="bamt">${dealText(b.annual_amount, b.years)}</span>
+        <span class="bval">${num(b.contract_value)}${canVoid ? ` <button class="ghost tiny" data-action="void-bid" data-id="${b.id}" title="Remove bid">✕</button>` : ''}</span>
+      </div>`).join('')}`;
+}
+
+async function openAuction(id) {
+  modalId = id;
+  let m = document.getElementById('modal');
+  if (!m) { m = document.createElement('div'); m.id = 'modal'; document.body.append(m); }
+  document.body.classList.add('modal-open');
+  m.innerHTML = '<div class="mback" data-action="close-auction"></div><div class="msheet"><p class="empty">Loading…</p></div>';
+  const sheet = m.querySelector('.msheet');
+  let a;
+  try { a = await q(sb.from('auctions').select(AUCTION_SELECT).eq('id', id).single()); }
+  catch (e) { sheet.innerHTML = `<p class="empty">Couldn't load that auction.</p>`; return; }
+  if (modalId !== id) return;
+  const s = S.settings;
+  const commish = S.me.is_commissioner;
+  const p = a.player || {};
+  let current = a;
+
+  sheet.innerHTML = `
+    <div class="mhd tint-${esc(p.position || 'X')}">
+      ${headshot(p) ? `<img class="mhdphoto" src="${headshot(p)}" alt="" onerror="this.remove()">` : ''}
+      <div class="mhdtext"><div class="mhdname">${esc(p.name)}</div><div class="prow">${playerLine(p)}</div></div>
+      <button type="button" class="mclose" data-action="close-auction" aria-label="Close">✕</button>
+    </div>
+    <div class="mclockrow" id="mClock"></div>
+    <div class="bidlog" id="mBids"></div>
+    ${a.status === 'open' ? `
+      <form id="bidForm" class="mform">
+        <div class="row2">
+          <label>Years<select name="years">${range(s.min_years, s.max_years).map((y) => `<option value="${y}">${yrs(y)}</option>`).join('')}</select></label>
+          <label>Per year (${esc(MONEY)})<input name="annual" type="number" inputmode="numeric" min="${s.min_annual_amount}" step="${s.whole_amounts ? 1 : 'any'}" required placeholder="0"></label>
+        </div>
+        <div id="preview" class="preview muted"></div>
+        <div class="mmax">Max offer <b class="accent" id="maxLeft">—</b></div>
+        <button class="primary big">Place bid</button>
+      </form>` : ''}
+    ${commish ? commishAuctionTools(a) : ''}`;
+
+  const form = sheet.querySelector('#bidForm');
+  let available = null;
+  const refresh = async () => {
+    let fresh, bids, committed;
+    try {
+      [fresh, bids, committed] = await Promise.all([
+        q(sb.from('auctions').select(AUCTION_SELECT).eq('id', id).single()),
+        q(sb.from('bids').select('*').eq('auction_id', id).order('created_at', { ascending: false })),
+        form ? sb.rpc('team_committed', { p_team_id: myTeamId(), p_except_auction: id }).then((r) => r.data) : null,
+      ]);
+    } catch (e) {
+      if (modalId === id) { closeAuction(); toast('That auction was removed.'); S.live?.(); }
+      return;
+    }
+    if (modalId !== id) return;
+    if (fresh.status !== current.status) return openAuction(id);
+    current = fresh;
+    const lead = fresh.high;
+    sheet.querySelector('#mClock').innerHTML = `
+      <div class="mclockline">${fresh.status === 'open'
+        ? `<span class="mclock">${ICONS.clock}</span>${clock(fresh.ends_at)}`
+        : `<span class="status ${fresh.status}">${STATUS[fresh.status]}</span>`}</div>
+      <div class="mleaderline ${lead?.team_id === myTeamId() ? 'me' : ''}">
+        <span>${fresh.status === 'open' ? 'CURRENT LEADER' : 'WINNER'}</span>
+        <b>${lead ? `${esc(teamName(lead.team_id))}${lead.team_id === myTeamId() ? ' (you)' : ''}` : 'No bids yet'}</b>
+      </div>`;
+    sheet.querySelector('#mBids').innerHTML = bidLog(fresh, bids, commish);
+    if (form) {
+      await loadLeague();
+      const cap = Number(S.myCap?.max_offer ?? 0);
+      available = s.count_leading_bids_against_cap ? cap - Number(committed || 0) : cap;
+      sheet.querySelector('#maxLeft').textContent = money(available);
+      updatePreview();
+    }
+  };
+  S.modalLive = refresh;
+
+  let previewTimer;
+  async function updatePreview() {
+    if (!form) return;
+    const years = Number(form.years.value);
+    const annual = Number(form.annual.value);
+    const box = sheet.querySelector('#preview');
+    if (!annual) { box.className = 'preview muted'; box.textContent = ''; return; }
+    const { data: v, error } = await sb.rpc('contract_value', { p_years: years, p_annual: annual });
+    if (error || modalId !== id) return;
+    const beat = current.high?.contract_value;
+    const mine = current.high?.team_id === myTeamId();
+    const overCap = s.enforce_cap && !isMinDeal(years, annual) && available != null && annual > available;
+    const low = beat != null && Number(v) <= Number(beat);
+    box.className = 'preview ' + (!mine && !overCap && !low ? 'good' : 'bad');
+    box.innerHTML = `Contract value <b>${num(v)}</b>` +
+      (mine ? ' · your team already holds the high bid'
+        : overCap ? ` · over your max offer (${money(available)})`
+        : low ? ' · not higher than the current winner'
+        : beat != null ? ` · beats <b>${num(beat)}</b>` : ' · first bid');
+  }
+  if (form) {
+    form.oninput = () => { clearTimeout(previewTimer); previewTimer = setTimeout(updatePreview, 200); };
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const years = Number(form.years.value);
+      const annual = Number(form.annual.value);
+      const { data: v } = await sb.rpc('contract_value', { p_years: years, p_annual: annual });
+      if (current.high && v != null && Number(v) <= Number(current.high.contract_value)) return toast(LOW_BID, 'bad');
+      if (!confirm(`Bid ${dealText(annual, years)} on ${p.name}?\n\nBids are binding.`)) return;
+      const btn = form.querySelector('button');
+      btn.disabled = true;
+      const { error } = await sb.rpc('place_bid', { p_auction_id: id, p_years: years, p_annual: annual });
+      btn.disabled = false;
+      if (error) return toast(errMsg(error), 'bad');
+      toast("Bid placed. You're winning!", 'good');
+      form.reset();
+      refresh();
+      S.live?.();
+    };
+  }
+  await refresh();
+}
+
+function commishAuctionTools(a) {
+  if (!['queued', 'open', 'pending_review'].includes(a.status)) return '';
+  return `
+    <div class="card commish">
+      <h3>Commissioner</h3>
+      ${a.status === 'pending_review' ? `
+        <div class="btnrow">
+          ${a.high ? `<button class="primary" data-action="approve" data-id="${a.id}">Approve result</button>` : ''}
+          <button class="danger" data-action="cancel-auction" data-id="${a.id}">Cancel (no signing)</button>
+        </div>` : ''}
+      ${a.status === 'open' ? `
+        <label>Change end time<input type="datetime-local" id="endInput" value="${toLocalInput(a.ends_at)}"></label>
+        <div class="btnrow">
+          <button class="ghost" data-action="set-end" data-id="${a.id}">Save end time</button>
+          <button class="danger" data-action="cancel-auction" data-id="${a.id}">Cancel auction</button>
+        </div>` : ''}
+      ${a.status === 'queued' ? `<button class="danger" data-action="cancel-auction" data-id="${a.id}">Remove from queue</button>` : ''}
+    </div>`;
+}
+
+// ======================================================================
+// DEPTH CHART: Team mode (one roster, rows + yearly salaries) and
+// League mode (every roster side by side, like Sleeper's slow auction board)
+// ======================================================================
+let depthMode = localStorage.getItem('depthMode') || 'team';
+
+function buildDepthChart(contracts, lineup) {
+  const pool = [...contracts].sort((a, b) => b.annual_amount - a.annual_amount || a.player.name.localeCompare(b.player.name));
+  const used = new Set();
+  // fill strict slots first (QB, RB...), then flex slots, keeping lineup order for display
+  const order = lineup.map((slot, i) => ({ slot, i })).sort((x, y) =>
+    (SLOT_ELIGIBLE[x.slot]?.length || 9) - (SLOT_ELIGIBLE[y.slot]?.length || 9));
+  const starters = new Array(lineup.length).fill(null);
+  for (const { slot, i } of order) {
+    const ok = SLOT_ELIGIBLE[slot] || [slot];
+    const pick = pool.find((c) => !used.has(c.id) && ok.includes(c.player.position));
+    if (pick) { used.add(pick.id); starters[i] = pick; }
+  }
+  return { starters, bench: pool.filter((c) => !used.has(c.id)) };
+}
+
+const posRank = (p) => { const i = POS_ORDER.indexOf(p); return i < 0 ? 99 : i; };
+const ORD = ['', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th'];
+const pickName = (k) => `${k.draft_year} ${ORD[k.round] || k.round + 'th'} Rd (${k.original_team})`;
+const dealText = (amount, years) => `${money(amount)}/${years}yr`;
+
+// one list of rows: starters, then bench (players QB-RB-WR-TE-K, then picks, then empty spots)
+function depthRows(contracts, picks) {
+  const s = S.settings;
+  const lineup = s.lineup || [];
+  const { starters, bench } = buildDepthChart(contracts, lineup);
+  bench.sort((a, b) => posRank(a.player.position) - posRank(b.player.position) || b.annual_amount - a.annual_amount || a.player.name.localeCompare(b.player.name));
+  const pk = [...picks].sort((a, b) => a.draft_year - b.draft_year || a.round - b.round || a.original_team.localeCompare(b.original_team));
+  const rows = starters.map((c, i) => ({ slot: lineup[i], c, starter: true }));
+  // roster full: a pick holds any empty starting spot (latest pick first)
+  let over = bench.length + pk.length - s.bench_slots;
+  for (let i = rows.length - 1; i >= 0 && over > 0; i--) {
+    if (!rows[i].c && !rows[i].k) { rows[i].k = pk.pop(); over--; }
+  }
+  bench.forEach((c) => rows.push({ slot: 'BN', c }));
+  pk.forEach((k) => rows.push({ slot: 'BN', k }));
+  while (rows.length < lineup.length + s.bench_slots) rows.push({ slot: 'BN' });
+  return rows;
+}
+const deal = (r) => r.c || (r.k && { annual_amount: r.k.annual_amount, years: r.k.years, start_year: r.k.draft_year, option: r.k.round === 1 });
+// what goes in a year box: the salary, then OPT (1st-round picks) and FA the year after the deal ends
+function yearCell(r, y) {
+  const d = deal(r);
+  if (!d) return { cls: '', text: '' };
+  const last = d.start_year + d.years - 1;
+  if (y >= d.start_year && y <= last) return { cls: 'on', text: money(d.annual_amount) };
+  if (d.option && y === last + 1) return { cls: 'opt', text: 'OPT' };
+  if (y === last + (d.option ? 2 : 1)) return { cls: 'fa', text: 'FA' };
+  return { cls: '', text: '' };
+}
+
+const activeIn = (c, season) => season >= c.start_year && season < c.start_year + c.years;
+const slotText = (slot) => SLOT_LABEL[slot] || slot;
+const filled = (cap) => (cap ? cap.roster_size - cap.roster_open : 0);
+
+function tileInner(r) {
+  if (r.k) return `<span class="dtag">PICK</span><span class="dname">${esc(pickName(r.k))}</span>`;
+  if (!r.c) return `<span class="dname dempty">Empty</span>`;
+  const p = r.c.player;
+  return `<span class="dtag">${esc(p.position)} - ${esc(p.nfl_team || 'FA')}${isMinDeal(r.c.years, r.c.annual_amount) ? '<i class="dmin">MIN</i>' : ''}</span>
+    <span class="dname">${esc(p.name)}</span>`;
+}
+const tileClass = (r) => (r.k ? 'pick' : !r.c ? 'empty' : `dpos-${esc(r.c.player.position)}`);
+
+function depthModeSwitch(teamId) {
+  return `<div class="seg">
+    <a href="#/depth/${teamId || myTeamId()}" class="${depthMode === 'team' ? 'on' : ''}">Team</a>
+    <a href="#/depth/league" class="${depthMode === 'league' ? 'on' : ''}">League</a>
+  </div>`;
+}
+
+async function viewDepth(teamId) {
+  depthMode = 'team'; localStorage.setItem('depthMode', 'team');
+  await Promise.all([loadLeague(), loadSettings()]);
+  const t = S.teams[teamId] || S.myTeam;
+  if (!t) { app.innerHTML = '<p class="empty">Team not found.</p>'; return; }
+  const s = S.settings;
+  const [contracts, picks] = await Promise.all([
+    q(sb.from('contracts').select('*,player:players(name,position,nfl_team,age,sleeper_id)').eq('team_id', t.id)),
+    q(sb.from('draft_picks').select('*').eq('team_id', t.id).eq('draft_year', s.season)),
+  ]);
+  if (activeTab !== 'depth') return;
+  const cap = S.caps[t.id];
+  const rows = depthRows(contracts.filter((c) => activeIn(c, s.season)), picks);
+  const seasons = range(s.season, s.season + s.max_years - 1);
+  const teams = Object.values(S.teams).sort((a, b) => a.sort_order - b.sort_order);
+  const nStart = (s.lineup || []).length;
+
+  const card = (r) => `
+    <div class="tcard">
+      <div class="ttop dtile ${tileClass(r)}">
+        ${r.c || r.k ? `<span class="thead">${headshot(r.c?.player) ? `<img src="${headshot(r.c.player)}" alt="" loading="lazy" onerror="this.remove()">` : ''}</span>` : ''}
+        <div class="tinfo">${tileInner(r)}</div>
+        ${r.starter ? `<span class="tslot">${esc(slotText(r.slot))}</span>` : ''}
+      </div>
+      <div class="tyears">${seasons.map((y) => { const c = yearCell(r, y); return `<span class="${c.cls}">${c.text}</span>`; }).join('')}</div>
+    </div>`;
+  const column = (title, list) => `
+    <div class="tcol">
+      <div class="tcolhead"><b>${title}</b><div class="tyears hdr">${seasons.map((y) => `<span>'${String(y).slice(2)}</span>`).join('')}</div></div>
+      ${list.map(card).join('')}
+    </div>`;
+
+  app.innerHTML = `
+    <div class="dtoolbar">
+      <select class="teamselect" id="depthTeam">
+        ${teams.map((x) => `<option value="${x.id}" ${x.id === t.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
+      </select>
+      ${depthModeSwitch(t.id)}
+    </div>
+    <div class="dstats">
+      <div class="dstat"><span>ROSTER</span><b>${filled(cap)}<small>/${cap?.roster_size ?? '—'}</small></b></div>
+      <div class="dstat"><span>CAP NUMBER</span><b>${money(cap?.cap_hit)}<small>/${money(s.salary_cap)}</small></b></div>
+      <div class="dstat ${cap && Number(cap.max_offer) < 0 ? 'neg' : 'pos'}"><span>MAX OFFER</span><b>${money(cap?.max_offer)}</b></div>
+    </div>
+    <div class="tcols">
+      ${column('STARTERS', rows.slice(0, nStart))}
+      ${column('BENCH', rows.slice(nStart))}
+    </div>`;
+  document.getElementById('depthTeam').onchange = (e) => { location.hash = `#/depth/${e.target.value}`; };
+}
+
+async function viewLeague() {
+  depthMode = 'league'; localStorage.setItem('depthMode', 'league');
+  await Promise.all([loadLeague(), loadSettings()]);
+  const s = S.settings;
+  const [contracts, picks] = await Promise.all([
+    q(sb.from('contracts').select('*,player:players(name,position,nfl_team,age,sleeper_id)')),
+    q(sb.from('draft_picks').select('*').eq('draft_year', s.season)),
+  ]);
+  if (activeTab !== 'depth') return;
+  const nStart = (s.lineup || []).length;
+  const teams = Object.values(S.teams).sort((a, b) => (b.id === myTeamId()) - (a.id === myTeamId()) || a.sort_order - b.sort_order);
+  const col = (t) => {
+    const cap = S.caps[t.id];
+    const rows = depthRows(contracts.filter((c) => c.team_id === t.id && activeIn(c, s.season)), picks.filter((k) => k.team_id === t.id));
+    return `
+      <div class="lcol ${t.id === myTeamId() ? 'me' : ''}">
+        <a class="lhead" href="#/depth/${t.id}">
+          <b>${esc(t.name)}</b>
+          <span class="lstats"><span>${filled(cap)}/${cap?.roster_size ?? '—'}</span><span>${money(cap?.cap_hit)}</span><span class="${Number(cap?.max_offer) < 0 ? 'neg' : 'accent'}">${money(cap?.max_offer)}</span></span>
+        </a>
+        ${rows.map((r, i) => `${i === nStart ? '<div class="lgap"></div>' : ''}
+          <div class="ltile ${tileClass(r)} ${r.starter ? 'st' : ''}">
+            <span class="lslot">${esc(slotText(r.slot))}</span>
+            ${tileInner(r)}
+            ${deal(r) ? `<span class="lfoot">${dealText(deal(r).annual_amount, deal(r).years)}</span>` : ''}
+          </div>`).join('')}
+      </div>`;
+  };
+  app.innerHTML = `
+    <div class="dtoolbar"><h1 class="ltitle">League</h1>${depthModeSwitch()}</div>
+    <div class="lboard">${teams.map(col).join('')}</div>`;
+}
+
+// ======================================================================
+// MY BIDS
+// ======================================================================
+async function viewMy() {
+  S.live = viewMy;
+  await loadLeague();
+  const mine = await q(sb.from('bids').select('auction_id').eq('team_id', myTeamId()));
+  const ids = [...new Set(mine.map((b) => b.auction_id))];
+  const auctions = ids.length ? await q(sb.from('auctions').select(AUCTION_SELECT).in('id', ids)) : [];
+  if (activeTab !== 'my') return;
+  const ours = (a) => a.high?.team_id === myTeamId();
+  const byEnd = (x, y) => new Date(x.ends_at) - new Date(y.ends_at);
+  const leading = auctions.filter((a) => a.status === 'open' && ours(a)).sort(byEnd);
+  const outbid = auctions.filter((a) => a.status === 'open' && !ours(a)).sort(byEnd);
+  const pending = auctions.filter((a) => a.status === 'pending_review' && ours(a));
+  const won = auctions.filter((a) => a.status === 'awarded' && ours(a));
+  const lost = auctions.filter((a) => a.status !== 'open' && !ours(a));
+  const committed = [...leading, ...pending]
+    .filter((a) => !isMinDeal(a.high.years, a.high.annual_amount))
+    .reduce((t, a) => t + Number(a.high.annual_amount), 0);
+  const cap = Number(S.myCap?.max_offer ?? 0);
+  const myIds = new Set(ids);
+
+  const section = (title, list) => list.length ? `
+    <h2>${title} <span class="count">${list.length}</span></h2>
+    <div class="grid">${list.map((a) => listCard(a, myIds)).join('')}</div>` : '';
+
+  app.innerHTML = `
+    <div class="card stats">
+      <div><div class="muted tiny">MAX OFFER</div><div class="big accent">${money(cap)}</div></div>
+      <div><div class="muted tiny">IN WINNING BIDS</div><div class="big">${money(committed)}</div></div>
+      <div><div class="muted tiny">LEFT TO BID</div><div class="big">${money(cap - committed)}</div></div>
+    </div>
+    ${!ids.length ? '<p class="empty">You haven\'t bid on anyone yet. Head to Auctions.</p>' : ''}
+    ${section('Outbid: raise your offer', outbid)}
+    ${section('Winning', leading)}
+    ${section('Won: waiting for approval', pending)}
+    ${section('Signed', won)}
+    ${section('Lost / closed', lost)}
+  `;
+}
+
+function listCard(a, myIds) {
+  const h = a.high;
+  const leading = h && h.team_id === myTeamId();
+  const badge = a.status !== 'open' ? `<span class="status ${a.status}">${STATUS[a.status]}</span>`
+    : leading ? '<span class="badge lead">Winning</span>' : myIds.has(a.id) ? '<span class="badge out">Outbid</span>' : '';
+  return `
+    <a class="card auction ${leading && a.status === 'open' ? 'mine' : ''}" href="#/a/${a.id}" data-action="open-auction" data-id="${a.id}">
+      <div class="top">
+        <div><div class="pname">${esc(a.player?.name)}</div><div class="prow">${playerLine(a.player)}</div></div>
+        ${a.status === 'open' ? clock(a.ends_at) : ''}
+      </div>
+      <div class="bidline">
+        ${h ? `<div><b>${contractText(h)}</b> <span class="muted small">value ${num(h.contract_value)}</span>
+               <div class="muted small">${esc(teamName(h.team_id))}</div></div>`
+            : '<div class="muted">No bids yet</div>'}
+        ${badge}
+      </div>
+    </a>`;
+}
+
+// ======================================================================
+// PHONE NOTIFICATIONS (Web Push from the home-screen app)
+// ======================================================================
+const b64uBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)), (c) => c.charCodeAt(0));
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+async function currentPushSub() {
+  if (!pushSupported()) return null;
+  const reg = await navigator.serviceWorker.getRegistration();
+  return reg ? reg.pushManager.getSubscription() : null;
+}
+async function savePushSub(sub) {
+  const j = sub.toJSON();
+  const { error } = await sb.rpc('save_push_subscription', { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth });
+  if (error) throw error;
+}
+async function enablePush() {
+  const { data: cfg } = await sb.from('push_config').select('vapid_public').maybeSingle();
+  if (!cfg?.vapid_public) throw new Error('Notifications are still being set up. Try again in a minute.');
+  if (await Notification.requestPermission() !== 'granted') throw new Error('Notifications were not allowed.');
+  const reg = await navigator.serviceWorker.ready;
+  const key = b64uBytes(cfg.vapid_public);
+  let sub = await reg.pushManager.getSubscription();
+  const sameKey = (k) => k && new Uint8Array(k).every((b, i) => b === key[i]);
+  if (sub && !sameKey(sub.options?.applicationServerKey)) { await sub.unsubscribe(); sub = null; }
+  sub ||= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  await savePushSub(sub);
+  S.me.notify_push = true;
+}
+async function disablePush() {
+  const sub = await currentPushSub();
+  if (!sub) return;
+  await sb.from('push_subscriptions').delete().eq('endpoint', sub.endpoint);
+  await sub.unsubscribe();
+}
+// on every launch: keep this phone linked to whoever is signed in
+async function resyncPush() {
+  try {
+    if (!pushSupported() || Notification.permission !== 'granted') return;
+    const sub = await currentPushSub();
+    if (sub) await savePushSub(sub);
+  } catch (_) { /* not important enough to bother anyone */ }
+}
+
+function pushCardHtml(state, isIOS, standalone) {
+  const body = {
+    install: '<p class="muted small">Add this app to your home screen first (steps below), then open it from there to turn on notifications.</p>',
+    unsupported: '<p class="muted small">This browser can\'t get notifications. Open the app from your home screen instead.</p>',
+    denied: `<p class="muted small">Notifications are blocked for this app. ${isIOS ? 'Turn them on in your iPhone\'s <b>Settings → Notifications</b>, under this app.' : 'Allow them in your browser\'s site settings for this page.'}</p>`,
+    off: '<p class="muted small">Get an alert when you\'re outbid, an auction is ending, or you win.</p><button class="primary big" type="button" data-action="push-on">Turn on notifications</button>',
+    on: '<p class="small"><span class="pushdot"></span>On for this phone</p><div class="btnrow"><button class="ghost" type="button" data-action="push-test">Send a test</button><button class="ghost" type="button" data-action="push-off">Turn off</button></div>',
+  }[state];
+  return `<div class="card" id="pushCard"><h3>Notifications</h3>${body}</div>`;
+}
+async function pushState(isIOS, standalone) {
+  if (!pushSupported()) return isIOS && !standalone ? 'install' : 'unsupported';
+  if (Notification.permission === 'denied') return 'denied';
+  return (await currentPushSub()) && Notification.permission === 'granted' ? 'on' : 'off';
+}
+
+// ======================================================================
+// ALERTS + MY ACCOUNT
+// ======================================================================
+async function viewMe() {
+  const notes = await q(sb.from('notifications').select('*').order('created_at', { ascending: false }).limit(40));
+  if (activeTab !== 'me') return;
+  const me = S.me;
+  const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  const pstate = await pushState(isIOS, standalone);
+  if (activeTab !== 'me') return;
+  app.innerHTML = `
+    ${pushCardHtml(pstate, isIOS, standalone)}
+    <div class="card">
+      <div class="top"><h3>Alerts</h3>${notes.some((n) => !n.read_at) ? '<button class="ghost tiny" data-action="mark-read">Mark all read</button>' : ''}</div>
+      ${notes.length ? `<div class="notes">${notes.map((n) => `
+        <a class="note ${n.read_at ? '' : 'unread'}" href="${n.auction_id ? `#/a/${n.auction_id}` : '#/me'}">
+          <b>${esc(n.title)}</b><span class="muted small">${esc(n.body || '')}</span><span class="muted tiny">${when(n.created_at)}</span></a>`).join('')}</div>`
+        : '<p class="muted">No alerts yet.</p>'}
+    </div>
+    ${standalone ? '' : `
+    <div class="card">
+      <h3>Put this on your home screen</h3>
+      ${isIOS
+        ? '<p>In Safari, tap the <b>Share</b> button, then <b>Add to Home Screen</b>. Open the app from your home screen to get phone alerts.</p>'
+        : '<p>In Chrome, open the <b>⋮</b> menu and tap <b>Add to Home screen</b> (or <b>Install app</b>).</p>'}
+    </div>`}
+    <form class="card" id="profileForm">
+      <h3>My account</h3>
+      <p class="muted small">${esc(S.myTeam?.name || '')} · ${esc(me.email)}</p>
+      <label>Full name<input name="full_name" value="${esc(me.full_name)}" maxlength="60" required></label>
+      <label>Phone number<input name="phone" type="tel" value="${esc(me.phone)}"></label>
+      <button class="primary">Save</button>
+    </form>
+    <button class="ghost wide" data-action="sign-out">Sign out</button>
+  `;
+  document.getElementById('profileForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const patch = { full_name: f.full_name.value.trim(), phone: f.phone.value.trim() || null, };
+    const { error } = await sb.from('profiles').update(patch).eq('id', S.me.id);
+    if (error) return toast(errMsg(error), 'bad');
+    Object.assign(S.me, patch);
+    toast('Saved.', 'good');
+  };
+}
+
+// ======================================================================
+// COMMISSIONER (Huxton Giants only; everyone else gets "Nice Try...")
+// ======================================================================
+const NFL_TEAMS = ['ARI', 'ATL', 'BAL', 'BUF', 'CAR', 'CHI', 'CIN', 'CLE', 'DAL', 'DEN', 'DET', 'GNB', 'HOU', 'IND', 'JAX', 'KAN', 'LAC', 'LAR', 'LVR', 'MIA', 'MIN', 'NOR', 'NWE', 'NYG', 'NYJ', 'PHI', 'PIT', 'SEA', 'SFO', 'TAM', 'TEN', 'WAS'];
+const teamSelect = (val, attrs = '') => `<select class="nflsel" ${attrs}>
+  <option value="" ${!val ? 'selected' : ''}>FA</option>
+  ${NFL_TEAMS.map((t) => `<option ${t === val ? 'selected' : ''}>${t}</option>`).join('')}
+  ${val && !NFL_TEAMS.includes(val) ? `<option selected>${esc(val)}</option>` : ''}
+</select>`;
+const likeSafe = (s) => s.replace(/[%_,()]/g, ' ').trim();
+
+async function viewCommish(tab) {
+  if (!S.me.is_commissioner) {
+    app.innerHTML = '<div class="nicetry">Nice Try...</div>';
+    return;
+  }
+  const tabs = [['review', 'Review'], ['nominate', 'Nominate'], ['players', 'Players'], ['owners', 'Teams & Owners'], ['rules', 'Rules'], ['export', 'Export']];
+  app.innerHTML = `
+    <div class="subtabs">${tabs.map(([k, l]) => `<a href="#/commish/${k}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div>
+    <div id="cbody"><p class="empty">Loading…</p></div>`;
+  const body = document.getElementById('cbody');
+  const views = { review: cReview, nominate: cNominate, owners: cOwners, players: cPlayers, rules: cRules, export: cExport };
+  await loadLeague();
+  await (views[tab] || cReview)(body);
+}
+
+async function cReview(body) {
+  S.live = () => cReview(body);
+  const list = await q(sb.from('auctions').select(AUCTION_SELECT).eq('status', 'pending_review').order('closed_at'));
+  if (!document.body.contains(body)) return;
+  body.innerHTML = `
+    <h2>Closed auctions to review <span class="count">${list.length}</span></h2>
+    ${list.length ? list.map((a) => `
+      <div class="card">
+        <div class="top"><div><b>${esc(a.player?.name)}</b> ${pos(a.player?.position)}</div><a href="#/a/${a.id}" data-action="open-auction" data-id="${a.id}" class="small accent">Bid history →</a></div>
+        ${a.high ? `<p><b>${esc(teamName(a.high.team_id))}</b>: ${contractText(a.high)} (value ${num(a.high.contract_value)})</p>` : '<p class="muted">No bids were placed.</p>'}
+        <p class="muted small">Closed ${when(a.closed_at)}</p>
+        <div class="btnrow">
+          ${a.high ? `<button class="primary" data-action="approve" data-id="${a.id}">Approve</button>` : ''}
+          <button class="danger" data-action="cancel-auction" data-id="${a.id}">${a.high ? 'Reject' : 'Close (unsigned)'}</button>
+        </div>
+      </div>`).join('') : '<p class="empty">Nothing waiting for review.</p>'}`;
+}
+
+// league players + who they're on + whether they're in an auction
+async function leaguePlayers() {
+  const s = S.settings;
+  const [players, live, contracts] = await Promise.all([
+    q(sb.from('players').select('id,name,position,nfl_team,age,fa_year,sleeper_id').order('name')),
+    q(sb.from('auctions').select('player_id,status').in('status', ['queued', 'open', 'pending_review', 'awarded'])),
+    q(sb.from('contracts').select('player_id,team_id,start_year,years')),
+  ]);
+  const owner = {};
+  contracts.filter((c) => activeIn(c, s.season)).forEach((c) => { owner[c.player_id] = c.team_id; });
+  const auction = {};
+  live.forEach((a) => { auction[a.player_id] = a.status; });
+  const inApp = new Set(players.map((p) => p.sleeper_id).filter(Boolean));
+  players.forEach((p) => { p.owner = owner[p.id] || null; p.auction = auction[p.id] || null; p.available = !p.owner && !p.auction; });
+  return { players, inApp };
+}
+
+async function searchNfl(text, inApp, limit = 12) {
+  if (likeSafe(text).length < 2) return [];
+  const rows = await q(sb.from('nfl_players').select('sleeper_id,name,position,nfl_team,age')
+    .ilike('name', `%${likeSafe(text)}%`).order('nfl_team', { nullsFirst: false }).order('search_rank').limit(limit + 10));
+  return rows.filter((r) => !inApp.has(r.sleeper_id)).slice(0, limit);
+}
+
+async function addFromNfl(n) {
+  const [row] = await q(sb.from('players').insert({
+    name: n.name, position: n.position, nfl_team: n.nfl_team, age: n.age, sleeper_id: n.sleeper_id, fa_year: S.settings.season,
+  }).select('id'));
+  return row.id;
+}
+
+const resultRow = (p, sub, action, data) => `
+  <button type="button" class="sresult" data-action="${action}" ${Object.entries(data).map(([k, v]) => `data-${k}="${esc(v)}"`).join(' ')}>
+    <span class="thead">${headshot(p) ? `<img src="${headshot(p)}" alt="" loading="lazy" onerror="this.remove()">` : ''}</span>
+    <span class="sname"><b>${esc(p.name)}</b><span class="prow">${pos(p.position)}<span class="pmeta">${esc(p.nfl_team || 'FA')}</span></span></span>
+    <span class="ssub">${sub}</span>
+  </button>`;
+
+async function cNominate(body) {
+  const [{ players, inApp }, counts] = await Promise.all([
+    leaguePlayers(),
+    q(sb.from('auctions').select('status').in('status', ['queued', 'open'])),
+  ]);
+  const openN = counts.filter((c) => c.status === 'open').length;
+  const queuedN = counts.filter((c) => c.status === 'queued').length;
+  const pool = players.filter((p) => p.available);
+  const teams = Object.values(S.teams).sort((a, b) => a.sort_order - b.sort_order);
+  let picked = null;
+  let nfl = [];
+  body.innerHTML = `
+    <div class="card stats">
+      <div><div class="muted tiny">LIVE</div><div class="big">${openN} / ${S.settings.max_open_auctions}</div></div>
+      <div><div class="muted tiny">IN QUEUE</div><div class="big">${queuedN}</div></div>
+      <div><div class="muted tiny">FREE AGENTS</div><div class="big">${pool.length}</div></div>
+    </div>
+    <div class="card">
+      <h3>Nominate a player</h3>
+      <input id="nomSearch" class="search" type="search" placeholder="Type a player's name…" autocomplete="off">
+      <div id="nomResults" class="sresults"></div>
+      <div id="nomPicked"></div>
+    </div>`;
+  const input = body.querySelector('#nomSearch');
+  const results = body.querySelector('#nomResults');
+  const pickedBox = body.querySelector('#nomPicked');
+  let timer;
+  const draw = async () => {
+    const t = input.value.trim().toLowerCase();
+    if (t.length < 2) { results.innerHTML = ''; return; }
+    const mine = pool.filter((p) => p.name.toLowerCase().includes(t)).slice(0, 12);
+    const taken = players.filter((p) => !p.available && p.name.toLowerCase().includes(t)).slice(0, 5);
+    nfl = await searchNfl(t, inApp);
+    if (input.value.trim().toLowerCase() !== t) return;
+    results.innerHTML =
+      mine.map((p) => resultRow(p, 'Free agent', 'nom-pick', { kind: 'pool', id: p.id })).join('') +
+      nfl.map((n, i) => resultRow(n, 'Adds to pool', 'nom-pick', { kind: 'nfl', idx: i })).join('') +
+      taken.map((p) => resultRow(p, p.owner ? esc(teamName(p.owner)) : STATUS[p.auction], 'noop', {})).join('').replace(/class="sresult"/g, 'class="sresult off" disabled') ||
+      '<p class="muted small">No players match.</p>';
+  };
+  input.oninput = () => { clearTimeout(timer); timer = setTimeout(draw, 200); };
+  actions['nom-pick'] = ({ kind, id, idx }) => {
+    picked = kind === 'pool' ? { kind, p: pool.find((x) => String(x.id) === id) } : { kind, p: nfl[Number(idx)] };
+    if (!picked.p) return;
+    results.innerHTML = '';
+    input.value = picked.p.name;
+    pickedBox.innerHTML = `
+      <div class="picked">
+        ${resultRow(picked.p, picked.kind === 'nfl' ? 'Adds to pool' : 'Free agent', 'noop', {})}
+        <label>Nominated by<select id="nomTeam"><option value="">(commissioner)</option>
+          ${teams.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select></label>
+        <button class="primary big" type="button" data-action="nom-go">Nominate ${esc(picked.p.name)}</button>
+      </div>`;
+  };
+  actions['nom-go'] = async () => {
+    if (!picked?.p) return;
+    const playerId = picked.kind === 'pool' ? picked.p.id : await addFromNfl(picked.p);
+    const teamId = body.querySelector('#nomTeam').value;
+    const { data, error } = await sb.rpc('nominate', { p_player_id: Number(playerId), p_team_id: teamId ? Number(teamId) : null });
+    if (error) return toast(errMsg(error), 'bad');
+    toast(data.status === 'open' ? 'Nominated. The auction is live.' : 'Nominated. It\'s in the queue.', 'good');
+    cNominate(body);
+  };
+  input.focus();
+}
+
+async function cPlayers(body) {
+  const { players, inApp } = await leaguePlayers();
+  let nfl = [];
+  body.innerHTML = `
+    <div class="card">
+      <div class="top"><h3>NFL teams</h3><button class="ghost tiny" type="button" data-action="nfl-sync">Sync from NFL</button></div>
+      <div id="syncOut"></div>
+    </div>
+    <div class="card">
+      <h3>Find a player</h3>
+      <input id="plSearch" class="search" type="search" placeholder="Type a player's name…" autocomplete="off">
+      <div id="plResults" class="sresults"></div>
+    </div>
+    <form class="card" id="addPlayer">
+      <h3>Add by hand</h3>
+      <div class="row3">
+        <label>Name<input name="name" required></label>
+        <label>Pos<select name="position">${POS_ORDER.map((x) => `<option>${x}</option>`).join('')}</select></label>
+        <label>NFL team${teamSelect('', 'name="nfl_team"')}</label>
+      </div>
+      <button class="primary">Add to free agents</button>
+    </form>`;
+  const input = body.querySelector('#plSearch');
+  const out = body.querySelector('#plResults');
+  let timer;
+  const draw = async () => {
+    const t = input.value.trim().toLowerCase();
+    if (t.length < 2) { out.innerHTML = ''; return; }
+    const mine = players.filter((p) => p.name.toLowerCase().includes(t)).slice(0, 15);
+    nfl = await searchNfl(t, inApp, 8);
+    if (input.value.trim().toLowerCase() !== t) return;
+    out.innerHTML = mine.map((p) => `
+      <div class="sresult row">
+        <span class="thead">${headshot(p) ? `<img src="${headshot(p)}" alt="" loading="lazy" onerror="this.remove()">` : ''}</span>
+        <span class="sname"><b>${esc(p.name)}</b><span class="prow">${pos(p.position)}<span class="pmeta">${p.owner ? esc(teamName(p.owner)) : p.auction ? STATUS[p.auction] : 'Free agent'}</span></span></span>
+        ${teamSelect(p.nfl_team, `data-player="${p.id}"`)}
+        ${p.available ? `<button class="ghost tiny" type="button" data-action="delete-player" data-id="${p.id}">Delete</button>` : ''}
+      </div>`).join('') +
+      nfl.map((n, i) => resultRow(n, '+ Add to free agents', 'pl-add', { idx: i })).join('') ||
+      '<p class="muted small">No players match.</p>';
+  };
+  input.oninput = () => { clearTimeout(timer); timer = setTimeout(draw, 200); };
+  body.onchange = async (e) => {
+    const sel = e.target.closest('select[data-player]');
+    if (!sel) return;
+    const { error } = await sb.from('players').update({ nfl_team: sel.value || null }).eq('id', Number(sel.dataset.player));
+    if (error) return toast(errMsg(error), 'bad');
+    const p = players.find((x) => String(x.id) === sel.dataset.player);
+    if (p) p.nfl_team = sel.value || null;
+    toast(`${p?.name || 'Player'} → ${sel.value || 'FA'}`, 'good');
+  };
+  actions['pl-add'] = async ({ idx }) => {
+    const n = nfl[Number(idx)];
+    if (!n) return;
+    await addFromNfl(n);
+    toast(`${n.name} added to free agents.`, 'good');
+    cPlayers(body);
+  };
+  actions['nfl-sync'] = async (_d, btn) => {
+    const box = body.querySelector('#syncOut');
+    btn.disabled = true;
+    box.innerHTML = '<p class="muted small">Checking every NFL roster…</p>';
+    const { data, error } = await sb.functions.invoke('sync-nfl-players', { body: {} });
+    btn.disabled = false;
+    if (error || data?.error) { box.innerHTML = ''; return toast(data?.error || errMsg(error), 'bad'); }
+    const ch = data.changes || [];
+    box.innerHTML = ch.length ? `
+      <div class="sresults">${ch.map((c) => `
+        <div class="sresult row"><span class="sname"><b>${esc(c.name)}</b><span class="pmeta">${esc(c.from || 'FA')} → <b>${esc(c.to || 'FA')}</b></span></span>
+          <button class="ghost tiny" type="button" data-action="nfl-apply" data-id="${c.id}" data-to="${esc(c.to || '')}">Update</button></div>`).join('')}
+      </div>
+      <button class="primary" type="button" data-action="nfl-apply-all">Update all ${ch.length}</button>`
+      : '<p class="small">Every player\'s NFL team is up to date.</p>';
+    actions['nfl-apply-all'] = async () => {
+      for (const c of ch) {
+        const { error: err } = await sb.from('players').update({ nfl_team: c.to }).eq('id', c.id);
+        if (err) return toast(errMsg(err), 'bad');
+      }
+      toast(`Updated ${ch.length} player${ch.length > 1 ? 's' : ''}.`, 'good');
+      cPlayers(body);
+    };
+  };
+  actions['nfl-apply'] = async ({ id, to }, btn) => {
+    const { error } = await sb.from('players').update({ nfl_team: to || null }).eq('id', Number(id));
+    if (error) return toast(errMsg(error), 'bad');
+    btn.closest('.sresult').remove();
+    toast('Updated.', 'good');
+  };
+  body.querySelector('#addPlayer').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const { error } = await sb.from('players').insert({
+      name: f.name.value.trim(), position: f.position.value, nfl_team: f.nfl_team.value || null, fa_year: S.settings.season,
+    });
+    if (error) return toast(errMsg(error), 'bad');
+    toast('Player added.', 'good');
+    cPlayers(body);
+  };
+  input.focus();
+}
+
+async function cOwners(body) {
+  await loadLeague();
+  const teams = Object.values(S.teams).sort((a, b) => a.sort_order - b.sort_order);
+  const unlinked = S.allProfiles.filter((p) => !p.team_id);
+  const waiting = teams.filter((t) => S.owners[t.id] && !S.owners[t.id].is_approved).length;
+  body.innerHTML = `
+    ${waiting ? `<p class="callout">${waiting} owner${waiting > 1 ? 's' : ''} waiting for approval.</p>` : ''}
+    ${teams.map((t) => {
+      const o = S.owners[t.id];
+      const c = S.caps[t.id] || {};
+      return `
+      <form class="card owner" data-team="${t.id}">
+        <div class="top"><div class="teamhdr sm">${esc(t.name)}</div>
+          ${o ? (o.is_approved ? '<span class="badge lead">Approved</span>' : '<span class="badge out">Waiting</span>') : '<span class="badge">Not signed up</span>'}</div>
+        ${o ? `
+          <p class="small"><b>${esc(o.full_name || '—')}</b><br><span class="muted">${esc(o.email || '')}${o.phone ? ' · ' + esc(o.phone) : ''}</span></p>
+          <div class="btnrow">
+            ${o.is_approved ? '' : `<button type="button" class="primary" data-action="approve-owner" data-id="${o.id}">Approve</button>`}
+            ${o.id !== S.me.id ? `<button type="button" class="danger tiny" data-action="release-team" data-id="${t.id}">Unlink login</button>` : '<span class="muted small">You (commissioner)</span>'}
+          </div>` : '<p class="muted small">Nobody has claimed this team yet.</p>'}
+        <p class="small" style="margin-top:12px">Cap number <b>${money(c.cap_hit)}</b> · Max offer <b class="accent">${money(c.max_offer)}</b> · Roster <b>${filled(c)}/${c.roster_size ?? '—'}</b></p>
+        <label>Dead / received cap<input name="cap_adjust" type="number" step="any" value="${esc(t.cap_adjust)}"></label>
+        <button class="ghost">Save</button>
+      </form>`;
+    }).join('')}
+    ${unlinked.length ? `<div class="card"><h3>Logins not linked to a team</h3>${unlinked.map((p) => `<p class="small">${esc(p.full_name || '')} <span class="muted">${esc(p.email)}</span></p>`).join('')}</div>` : ''}`;
+  body.querySelectorAll('form.owner').forEach((f) => {
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const { error } = await sb.from('teams').update({
+        cap_adjust: Number(f.cap_adjust.value || 0),
+      }).eq('id', Number(f.dataset.team));
+      if (error) return toast(errMsg(error), 'bad');
+      toast('Saved.', 'good');
+      cOwners(body);
+    };
+  });
+}
+
+async function cRules(body) {
+  await loadSettings();
+  const s = S.settings;
+  const n = (name, label) => `<label>${label}<input name="${name}" type="number" step="any" value="${esc(s[name] ?? '')}"></label>`;
+  const c = (name, label) => `<label class="check"><input type="checkbox" name="${name}" ${s[name] ? 'checked' : ''}> ${label}</label>`;
+  body.innerHTML = `
+    <form class="card" id="rulesForm">
+      <h3>Auction rules</h3>
+      ${c('bidding_open', 'Bidding open')}
+      <div class="row2">
+        ${n('max_open_auctions', 'Live auctions at once')}
+        ${n('initial_clock_hours', 'Starting clock (hours)')}
+        ${n('reset_threshold_hours', 'Late-bid window (hours)')}
+        ${n('reset_to_hours', 'Reset clock to (hours)')}
+        ${n('alert_hours_left', 'Ending-soon alert (hours left)')}
+        ${n('min_annual_amount', `Minimum per year (${esc(MONEY)})`)}
+        ${n('min_years', 'Min years')}
+        ${n('max_years', 'Max years')}
+      </div>
+      ${c('whole_amounts', 'Whole numbers only')}
+      <h3>Overnight pause</h3>
+      ${c('pause_enabled', 'Pause bidding overnight')}
+      <div class="row2">
+        <label>Pause starts<input name="pause_start" type="time" value="${esc(s.pause_start?.slice(0, 5))}"></label>
+        <label>Pause ends<input name="pause_end" type="time" value="${esc(s.pause_end?.slice(0, 5))}"></label>
+      </div>
+      <h3>Cap + roster</h3>
+      <div class="row2">
+        ${n('salary_cap', `Salary cap (${esc(MONEY)})`)}
+        ${n('bench_slots', 'Bench spots')}
+      </div>
+      <label>Starting lineup slots<input name="lineup" value="${esc((s.lineup || []).join(', '))}"></label>
+      ${c('enforce_cap', 'Block bids over a team\'s Max Offer')}
+      ${c('count_leading_bids_against_cap', 'Count bids a team is currently winning against its Max Offer')}
+      ${c('enforce_roster', 'Block bids when a team has no roster spots left')}
+      <button class="primary">Save rules</button>
+    </form>`;
+  document.getElementById('rulesForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const numVal = (k) => (f[k].value === '' ? null : Number(f[k].value));
+    const lineup = f.lineup.value.split(',').map((x) => x.trim().toUpperCase().replace(/\s+/g, '_')).filter(Boolean);
+    const bad = lineup.filter((x) => !SLOT_ELIGIBLE[x]);
+    if (bad.length) return toast(`Unknown lineup slot: ${bad.join(', ')}. Use ${Object.keys(SLOT_ELIGIBLE).join(', ')}.`, 'bad');
+    const patch = {
+      bidding_open: f.bidding_open.checked,
+      max_open_auctions: numVal('max_open_auctions'),
+      initial_clock_hours: numVal('initial_clock_hours'),
+      reset_threshold_hours: numVal('reset_threshold_hours'),
+      reset_to_hours: numVal('reset_to_hours'),
+      alert_hours_left: numVal('alert_hours_left'),
+      min_annual_amount: numVal('min_annual_amount'),
+      min_years: numVal('min_years'),
+      max_years: numVal('max_years'),
+      whole_amounts: f.whole_amounts.checked,
+      pause_enabled: f.pause_enabled.checked,
+      pause_start: f.pause_start.value,
+      pause_end: f.pause_end.value,
+      salary_cap: numVal('salary_cap'),
+      bench_slots: numVal('bench_slots'),
+      lineup,
+      enforce_cap: f.enforce_cap.checked,
+      count_leading_bids_against_cap: f.count_leading_bids_against_cap.checked,
+      enforce_roster: f.enforce_roster.checked,
+      updated_at: new Date().toISOString(),
+    };
+    const { error } = await sb.from('league_settings').update(patch).eq('id', 1);
+    if (error) return toast(errMsg(error), 'bad');
+    await loadSettings();
+    syncClock();
+    toast('Rules saved.', 'good');
+  };
+}
+
+async function cExport(body) {
+  body.innerHTML = `
+    <div class="card">
+      <h3>Download for your spreadsheet</h3>
+      <div class="btnstack">
+        <button class="primary" data-action="export" data-kind="signings">Free agent signings</button>
+        <button class="ghost" data-action="export" data-kind="results">All auctions + results</button>
+        <button class="ghost" data-action="export" data-kind="bids">Every bid</button>
+        <button class="ghost" data-action="export" data-kind="teams">Teams, owners + cap</button>
+      </div>
+    </div>`;
+}
+
+async function exportCsv(kind) {
+  await loadLeague();
+  const stamp = new Date().toISOString().slice(0, 10);
+  if (kind === 'signings') {
+    const rows = await q(sb.from('contracts').select('*,player:players(name,position,nfl_team)').eq('source', 'auction').order('signed_at'));
+    downloadCsv(`fa-signings-${stamp}.csv`, [['Team', 'Player', 'Pos', 'NFL', 'Years', 'Per year', 'Contract value', 'Signed'],
+      ...rows.map((c) => [teamName(c.team_id), c.player?.name, c.player?.position, c.player?.nfl_team, c.years, c.annual_amount, c.contract_value, c.signed_at])]);
+  } else if (kind === 'results') {
+    const rows = await q(sb.from('auctions').select(AUCTION_SELECT).order('id'));
+    downloadCsv(`auction-results-${stamp}.csv`, [['Player', 'Pos', 'NFL', 'Status', 'High bidder', 'Years', 'Per year', 'Contract value', 'Nominated by', 'Opened', 'Closed', 'Note'],
+      ...rows.map((a) => [a.player?.name, a.player?.position, a.player?.nfl_team, STATUS[a.status], a.high ? teamName(a.high.team_id) : '', a.high?.years, a.high?.annual_amount, a.high?.contract_value, a.nominated_by ? teamName(a.nominated_by) : '', a.opened_at, a.closed_at, a.review_note])]);
+  } else if (kind === 'bids') {
+    const rows = await q(sb.from('bids').select('*,auction:auctions!bids_auction_id_fkey(player:players(name))').order('created_at'));
+    downloadCsv(`all-bids-${stamp}.csv`, [['Player', 'Team', 'Years', 'Per year', 'Contract value', 'Time'],
+      ...rows.map((b) => [b.auction?.player?.name, teamName(b.team_id), b.years, b.annual_amount, b.contract_value, b.created_at])]);
+  } else if (kind === 'teams') {
+    downloadCsv(`teams-${stamp}.csv`, [['Team', 'Owner', 'Email', 'Phone', 'Cap hit', 'Min deals', 'Cap number', 'Max offer', 'Players', 'Picks', 'Roster open', 'Approved'],
+      ...Object.values(S.teams).sort((a, b) => a.sort_order - b.sort_order).map((t) => {
+        const o = S.owners[t.id];
+        const c = S.caps[t.id] || {};
+        return [t.name, o?.full_name, o?.email, o?.phone, c.cap_hit, c.min_deals, c.counted_cap, c.max_offer, c.players, c.picks_on_roster, c.roster_open, o ? (o.is_approved ? 'yes' : 'no') : 'not signed up'];
+      })]);
+  }
+}
+
+// ======================================================================
+// button actions (one shared click handler)
+// ======================================================================
+const actions = {
+  'open-auction': ({ id }) => openAuction(Number(id)),
+  'close-auction': () => closeAuction(),
+  noop: () => {},
+  'sign-out': async () => { await disablePush().catch(() => {}); await sb.auth.signOut(); location.hash = '#/'; },
+  'push-on': async (_d, btn) => {
+    btn.disabled = true;
+    try { await enablePush(); toast('Notifications are on for this phone.', 'good'); }
+    catch (e) { toast(e.message || errMsg(e), 'bad'); }
+    route();
+  },
+  'push-off': async () => { await disablePush(); toast('Notifications are off for this phone.'); route(); },
+  'push-test': async () => {
+    const { error } = await sb.rpc('send_test_push');
+    if (error) return toast(errMsg(error), 'bad');
+    toast('Test sent. It should pop up in a few seconds.', 'good');
+  },
+  recheck: () => start(),
+  'pick-team': ({ id }) => renderTeamPicker(id),
+  'pos-filter': ({ pos: p }) => { auctionPosFilter = p; S.live?.(); },
+  'mark-read': async () => {
+    const { error } = await sb.from('notifications').update({ read_at: new Date().toISOString() }).is('read_at', null);
+    if (error) throw error;
+    await loadUnread();
+    viewMe();
+  },
+  'void-bid': async ({ id }) => {
+    if (!confirm('Remove this bid? The next-highest bid becomes the high bid. The clock is not changed.')) return;
+    const { error } = await sb.rpc('void_bid', { p_bid_id: Number(id) });
+    if (error) throw error;
+    toast('Bid removed.', 'good');
+    S.live?.();
+    S.modalLive?.();
+  },
+  approve: async ({ id }) => {
+    const note = prompt('Approve this result? Optional note:', '');
+    if (note === null) return;
+    const { error } = await sb.rpc('approve_result', { p_auction_id: Number(id), p_note: note || null });
+    if (error) throw error;
+    toast('Approved. The player is signed.', 'good');
+    closeAuction();
+    await loadLeague();
+    route();
+  },
+  'cancel-auction': async ({ id }) => {
+    const note = prompt('Cancel this auction? No one will be signed. Optional reason:', '');
+    if (note === null) return;
+    const { error } = await sb.rpc('cancel_auction', { p_auction_id: Number(id), p_note: note || null });
+    if (error) throw error;
+    toast('Auction cancelled.', 'good');
+    closeAuction();
+    route();
+  },
+  'set-end': async ({ id }) => {
+    const v = document.getElementById('endInput').value;
+    if (!v) return;
+    const { error } = await sb.rpc('set_auction_end', { p_auction_id: Number(id), p_ends_at: new Date(v).toISOString() });
+    if (error) throw error;
+    toast('End time updated.', 'good');
+    S.live?.();
+    S.modalLive?.();
+  },
+  'approve-owner': async ({ id }) => {
+    const { error } = await sb.rpc('set_member', { p_user_id: id, p_is_approved: true });
+    if (error) throw error;
+    toast('Owner approved.', 'good');
+    route();
+  },
+  'release-team': async ({ id }) => {
+    if (!confirm(`Unlink the login from ${teamName(Number(id))}? The team becomes available to claim again.`)) return;
+    const { error } = await sb.rpc('release_team', { p_team_id: Number(id) });
+    if (error) throw error;
+    toast('Team released.', 'good');
+    route();
+  },
+  'delete-player': async ({ id }) => {
+    if (!confirm('Delete this player from the free agent pool?')) return;
+    const { error } = await sb.from('players').delete().eq('id', Number(id));
+    if (error) throw error;
+    route();
+  },
+  export: ({ kind }) => exportCsv(kind),
+};
+
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-action]');
+  if (!el) return;
+  e.preventDefault();
+  const fn = actions[el.dataset.action];
+  if (fn) Promise.resolve(fn(el.dataset, el)).catch((err) => toast(errMsg(err), 'bad'));
+});
+
+boot();
