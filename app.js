@@ -18,7 +18,7 @@ const S = {
 
 const AUCTION_SELECT =
   'id,status,opened_at,ends_at,closed_at,created_at,nominated_by,review_note,' +
-  'player:players(id,name,position,nfl_team,age,sleeper_id),' +
+  'player:players(id,name,position,nfl_team,age,sleeper_id,action_url),' +
   'high:bids!auctions_high_bid_fk(id,team_id,years,annual_amount,contract_value,created_at)';
 
 const POS_ORDER = ['QB', 'RB', 'WR', 'TE', 'K'];
@@ -406,6 +406,127 @@ async function viewAuctions(sub) {
   `;
 }
 
+// ======================================================================
+// ACTION PHOTOS (auction cards only; the depth chart keeps headshots)
+// The commissioner picks a photo, the background is removed right on the device
+// (free img.ly tool, downloaded the first time it's used), and the cut-out is saved.
+// ======================================================================
+const ART_BUCKET = 'player-art';
+const cardArt = (p) => p?.action_url || headshot(p);
+const artImg = (p, cls) => {
+  const src = cardArt(p);
+  return src ? `<img class="${cls}${p.action_url ? ' action' : ''}" src="${esc(src)}" alt="" loading="lazy" onerror="this.parentNode.classList.remove('has-img');this.remove()">` : '';
+};
+let bgTool = null;
+const loadBgTool = () => (bgTool ||= import('https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.7.0/+esm'));
+
+function alphaBox(ctx, w, h) {
+  const d = ctx.getImageData(0, 0, w, h).data;
+  let x0 = w, y0 = h, x1 = -1, y1 = -1, see = false;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const a = d[(y * w + x) * 4 + 3];
+    if (a < 250) see = true;
+    if (a > 24) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  }
+  return { see, box: x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 } };
+}
+async function toCanvas(blob) {
+  const bmp = await createImageBitmap(blob);
+  const c = document.createElement('canvas');
+  c.width = bmp.width; c.height = bmp.height;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(bmp, 0, 0);
+  return { c, ctx };
+}
+// returns a trimmed, resized cut-out (webp, or png where webp isn't supported)
+async function makeCutout(file, status) {
+  let { c, ctx } = await toCanvas(file);
+  // already a cut-out (e.g. "Copy Subject" on iPhone)? use it as is
+  if (!alphaBox(ctx, c.width, c.height).see) {
+    status('Loading the cut-out tool… (first time only, about a minute)');
+    const { removeBackground } = await loadBgTool();
+    const out = await removeBackground(file, {
+      output: { format: 'image/png' },
+      progress: (key, cur, total) => status(key.startsWith('fetch')
+        ? `Downloading the cut-out tool… ${total ? Math.round((cur / total) * 100) : 0}%`
+        : 'Cutting out the player…'),
+    });
+    ({ c, ctx } = await toCanvas(out));
+  }
+  const { box } = alphaBox(ctx, c.width, c.height);
+  if (!box) throw new Error("Couldn't find a player in that photo.");
+  const scale = Math.min(1, 900 / Math.max(box.w, box.h));
+  const o = document.createElement('canvas');
+  o.width = Math.round(box.w * scale); o.height = Math.round(box.h * scale);
+  o.getContext('2d').drawImage(c, box.x, box.y, box.w, box.h, 0, 0, o.width, o.height);
+  let blob = await new Promise((r) => o.toBlob(r, 'image/webp', 0.88));
+  if (!blob || blob.type !== 'image/webp') blob = await new Promise((r) => o.toBlob(r, 'image/png'));
+  return blob;
+}
+
+const photoEditorHtml = (p) => `
+  <div class="photoedit" data-player="${p.id}">
+    <div class="peprev tint-${esc(p.position || 'X')}"><div class="mart ${cardArt(p) ? 'has-img' : ''}">${SILHOUETTE}${artImg(p, 'mphoto')}</div></div>
+    <div class="peside">
+      <b>Card photo</b>
+      <p class="muted small pestatus">${p.action_url ? 'Using an action photo.' : 'Using the headshot.'}</p>
+      <label class="ghost tiny filebtn">Choose photo<input type="file" accept="image/*" hidden></label>
+      <div class="btnrow">
+        <button type="button" class="primary tiny pesave" hidden>Save</button>
+        ${p.action_url ? '<button type="button" class="ghost tiny peclear">Use headshot</button>' : ''}
+      </div>
+    </div>
+  </div>`;
+
+function wirePhotoEditor(root, p, onSaved) {
+  const box = root.querySelector(`.photoedit[data-player="${p.id}"]`);
+  if (!box) return;
+  const status = (t) => { box.querySelector('.pestatus').textContent = t; };
+  const art = box.querySelector('.mart');
+  const save = box.querySelector('.pesave');
+  let blob = null;
+  box.querySelector('input[type=file]').onchange = async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    save.hidden = true;
+    try {
+      blob = await makeCutout(file, status);
+      art.classList.add('has-img');
+      art.querySelector('.mphoto')?.remove();
+      art.insertAdjacentHTML('beforeend', `<img class="mphoto action" src="${URL.createObjectURL(blob)}" alt="">`);
+      status('Looks good? Save it.');
+      save.hidden = false;
+    } catch (err) {
+      status('');
+      toast(err.message || "Couldn't cut out that photo.", 'bad');
+    }
+  };
+  const oldPath = () => (p.action_url?.split(`/${ART_BUCKET}/`)[1] || null);
+  save.onclick = async () => {
+    if (!blob) return;
+    save.disabled = true;
+    const path = `${p.id}-${Date.now()}.${blob.type === 'image/webp' ? 'webp' : 'png'}`;
+    const up = await sb.storage.from(ART_BUCKET).upload(path, blob, { contentType: blob.type, cacheControl: '31536000' });
+    if (up.error) { save.disabled = false; return toast(errMsg(up.error), 'bad'); }
+    const url = sb.storage.from(ART_BUCKET).getPublicUrl(path).data.publicUrl;
+    const { error } = await sb.from('players').update({ action_url: url }).eq('id', p.id);
+    if (error) { save.disabled = false; return toast(errMsg(error), 'bad'); }
+    if (oldPath()) sb.storage.from(ART_BUCKET).remove([oldPath()]);
+    p.action_url = url;
+    toast(`${p.name}'s card photo is saved.`, 'good');
+    onSaved?.();
+  };
+  box.querySelector('.peclear')?.addEventListener('click', async () => {
+    const { error } = await sb.from('players').update({ action_url: null }).eq('id', p.id);
+    if (error) return toast(errMsg(error), 'bad');
+    if (oldPath()) sb.storage.from(ART_BUCKET).remove([oldPath()]);
+    p.action_url = null;
+    toast(`${p.name} is back to the headshot.`, 'good');
+    onSaved?.();
+  });
+}
+
 function maddenCard(a, myIds) {
   const p = a.player || {};
   const [first, last] = splitName(p.name);
@@ -422,9 +543,9 @@ function maddenCard(a, myIds) {
   return `
     <a class="mcard tint-${esc(p.position || 'X')}" href="#/a/${a.id}" data-action="open-auction" data-id="${a.id}">
       <div class="mframe">
-        <div class="mart ${headshot(p) ? 'has-img' : ''}">
+        <div class="mart ${cardArt(p) ? 'has-img' : ''}">
           ${SILHOUETTE}
-          ${headshot(p) ? `<img class="mphoto" src="${headshot(p)}" alt="" loading="lazy" onerror="this.parentNode.classList.remove('has-img');this.remove()">` : ''}
+          ${artImg(p, 'mphoto')}
           <span class="mteam">${esc(p.nfl_team || '')}</span>
           ${ribbon}
         </div>
@@ -488,7 +609,7 @@ async function openAuction(id) {
 
   sheet.innerHTML = `
     <div class="mhd tint-${esc(p.position || 'X')}">
-      ${headshot(p) ? `<img class="mhdphoto" src="${headshot(p)}" alt="" onerror="this.remove()">` : ''}
+      ${cardArt(p) ? `<img class="mhdphoto${p.action_url ? ' action' : ''}" src="${esc(cardArt(p))}" alt="" onerror="this.remove()">` : ''}
       <div class="mhdtext"><div class="mhdname">${esc(p.name)}</div><div class="prow">${playerLine(p)}</div></div>
       <button type="button" class="mclose" data-action="close-auction" aria-label="Close">✕</button>
     </div>
@@ -504,7 +625,9 @@ async function openAuction(id) {
         <div class="mmax">Max offer <b class="accent" id="maxLeft">—</b></div>
         <button class="primary big">Place bid</button>
       </form>` : ''}
-    ${commish ? commishAuctionTools(a) : ''}`;
+    ${commish ? commishAuctionTools(a) : ''}
+    ${commish ? `<div class="card commish">${photoEditorHtml(p)}</div>` : ''}`;
+  if (commish) wirePhotoEditor(sheet, p, () => { openAuction(id); S.live?.(); });
 
   const form = sheet.querySelector('#bidForm');
   let available = null;
@@ -982,7 +1105,7 @@ async function cReview(body) {
 async function leaguePlayers() {
   const s = S.settings;
   const [players, live, contracts] = await Promise.all([
-    q(sb.from('players').select('id,name,position,nfl_team,age,fa_year,sleeper_id').order('name')),
+    q(sb.from('players').select('id,name,position,nfl_team,age,fa_year,sleeper_id,action_url').order('name')),
     q(sb.from('auctions').select('player_id,status').in('status', ['queued', 'open', 'pending_review', 'awarded'])),
     q(sb.from('contracts').select('player_id,team_id,start_year,years')),
   ]);
@@ -1138,12 +1261,21 @@ async function cPlayers(body) {
         <span class="thead">${headshot(p) ? `<img src="${headshot(p)}" alt="" loading="lazy" onerror="this.remove()">` : ''}</span>
         <span class="sname"><b>${esc(p.name)}</b><span class="prow">${pos(p.position)}<span class="pmeta">${p.owner ? esc(teamName(p.owner)) : p.auction ? STATUS[p.auction] : 'Free agent'}</span></span></span>
         ${teamSelect(p.nfl_team, `data-player="${p.id}"`)}
+        <button class="ghost tiny" type="button" data-action="photo-edit" data-id="${p.id}">Photo</button>
         ${p.available ? `<button class="ghost tiny" type="button" data-action="delete-player" data-id="${p.id}">Delete</button>` : ''}
       </div>`).join('') +
       nfl.map((n, i) => resultRow(n, '+ Add to free agents', 'pl-add', { idx: i })).join('') ||
       '<p class="muted small">No players match.</p>';
   };
   input.oninput = () => { clearTimeout(timer); timer = setTimeout(draw, 200); };
+  actions['photo-edit'] = ({ id }, btn) => {
+    const p = players.find((x) => String(x.id) === id);
+    const row = btn.closest('.sresult');
+    if (!p || !row) return;
+    if (row.nextElementSibling?.classList.contains('photoedit')) return row.nextElementSibling.remove();
+    row.insertAdjacentHTML('afterend', photoEditorHtml(p));
+    wirePhotoEditor(out, p, () => draw());
+  };
   body.onchange = async (e) => {
     const sel = e.target.closest('select[data-player]');
     if (!sel) return;

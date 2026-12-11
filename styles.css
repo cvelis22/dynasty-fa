@@ -439,3 +439,16 @@ button.sresult:hover { border-color: var(--accent); }
 .preview:empty { display: none; }
 
 .pushdot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #3fdc4c; margin-right: 7px; box-shadow: 0 0 8px #3fdc4c; }
+
+/* action photo cut-outs (auction cards + bid pop-up only) */
+.mphoto.action { left: 0; right: 0; transform: none; width: 100%; height: 100%; object-fit: contain; object-position: center bottom;
+  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, .55)); }
+.mhdphoto.action { height: 128px; max-width: 48%; object-fit: contain; object-position: center bottom; margin-bottom: -2px;
+  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, .55)); }
+.photoedit { display: flex; gap: 14px; align-items: center; }
+.sresults .photoedit { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
+.peprev { width: 132px; flex-shrink: 0; }
+.peprev .mart { height: 150px; }
+.peside { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.peside .pestatus { margin: 0; }
+.filebtn { display: inline-flex; align-items: center; cursor: pointer; border: 1px solid var(--line2); border-radius: 999px; padding: 6px 12px; font-weight: 800; font-size: .8rem; }
