@@ -19,7 +19,7 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text); }
 body {
-  font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  font: 15px/1.45 Barlow, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
   padding-bottom: calc(96px + env(safe-area-inset-bottom));
   -webkit-tap-highlight-color: transparent;
 }
@@ -761,3 +761,11 @@ button.sresult:hover { border-color: var(--accent); }
 .banner b { font-size: 1rem; font-weight: 900; line-height: 1.1; }
 .banner small { font-size: .84rem; font-weight: 800; }
 .awside { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+
+/* team-gear lettering: titles, names, numbers, tabs and buttons */
+h1, h2, h3, button, .brand span, .seg a, .subtabs a, .mtitle, .mtabs a, .mfilter, .mteam, .mfirst, .mlast, .mribbon, .mhex, .mrow, .mpill,
+.mhdname, .mleaderline b, .drow b, .rrow b, .bidrow, .bidhdr, .orgtag, .dname, .lhead, .dstat, .tcolhead b, .tyears span, .ycell, .heat, .captable th, .captable td,
+.capboard th, .capboard td, .steam b, .place, .cuptext, .banner, .tplate, .award b, .binfo b, .bdeal b, .nicetry, #nav .nlabel {
+  font-family: Quantico, Barlow, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+.capboard td small, .captable td small, .dstat small, .clock { font-family: Barlow, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
