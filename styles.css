@@ -729,7 +729,9 @@ button.sresult:hover { border-color: var(--accent); }
 .g-consolation .place { background: #2d5c9c; color: #fff; }
 @media (max-width: 639px) { .capboard.standings td:first-child { width: auto; } .capboard.standings td { font-size: .78rem; } .steam { gap: 7px; } .place { width: 24px; height: 24px; } }
 .history th:first-child button { padding-left: 0; }
-@media (max-width: 639px) { .capboard.history td { font-size: .74rem; padding-left: 5px; padding-right: 5px; } .capboard.history td:first-child { font-size: .76rem; padding-left: 10px; } }
+.history .place { width: 36px; border-radius: 99px; font-size: .74rem; }
+@media (min-width: 640px) { .standings.history thead th:first-child { width: 27%; } }
+@media (max-width: 639px) { .capboard.history td { font-size: .74rem; padding-left: 5px; padding-right: 5px; } .capboard.history td:first-child { width: 132px; min-width: 132px; font-size: .76rem; padding-left: 6px; } .history .place { width: 32px; font-size: .68rem; } }
 /* the case stands on a turntable: one side per season */
 .casewrap { position: relative; overflow-x: clip; }
 .casebox { display: grid; }

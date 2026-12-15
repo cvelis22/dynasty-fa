@@ -1,7 +1,7 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { SUPABASE_URL, SUPABASE_KEY, LEAGUE_NAME, MONEY } from './config.js?v=23';
 import { ICONS, SILHOUETTE } from './icons.js?v=28';
-import { fetchSleeper, compareSleeper, fetchMoves, findPickups, readTrade, tradeImpact, releaseCost, fetchDraftOrderData, draftOrder, fetchSeason, seasonStandings } from './sleeper.js?v=30';
+import { fetchSleeper, compareSleeper, fetchMoves, findPickups, readTrade, tradeImpact, releaseCost, fetchDraftOrderData, draftOrder, fetchSeason, seasonStandings } from './sleeper.js?v=33';
 import { ROOKIES } from './rookies.js?v=26';
 import { GOLD_DEFS, TROPHIES, SWETTS_CUP } from './trophies.js?v=30';
 
@@ -1345,6 +1345,10 @@ async function loadStandings(seasons) {
   const loaded = await Promise.all(seasons.map((y) => fetchSeason(S.settings.sleeper_league_id, y).then((data) => [y, seasonStandings(data)]).catch((e) => { err = errMsg(e); return null; })));
   return [Object.fromEntries(loaded.filter(Boolean)), err];
 }
+const winPct = (x) => { const games = x.w + x.l + x.t; return games ? (x.w + x.t / 2) / games : 0; };
+const pctText = (x) => (x.w + x.l + x.t ? winPct(x).toFixed(3).replace(/^0/, '') : '—');
+// rulebook 4e: the pool is everyone's spending; champion, runner-up and the winner of the 3rd place game are paid
+const PAYOUT = { 1: 0.7, 2: 0.2, 3: 0.1 };
 const recordText = (x) => `${x.w}-${x.l}${x.t ? `-${x.t}` : ''}`;
 
 // ---------- League: Standings ----------
@@ -1361,7 +1365,7 @@ async function viewStandings() {
       const id = byRoster[x.roster_id];
       const t = teams.find((y) => y.season === season && y.team_id === id);
       return `<tr class="${id === myTeamId() ? 'me' : ''}"><td><div class="steam"><span class="place p${i + 1}">${i + 1}</span><span><b>${esc(nameIn(season, id))}</b>${t?.mvp ? `<small>MVP ${esc(t.mvp)}</small>` : ''}</span></div></td>
-        <td>${recordText(x)}</td><td>${num(x.pf, 0)}</td><td>${num(x.pa, 0)}</td><td class="cmax">${money(t?.spent)}</td></tr>`;
+        <td>${pctText(x)}</td><td>${recordText(x)}</td><td>${num(x.pf, 0)}</td><td>${num(x.pa, 0)}</td><td class="cmax">${money(t?.spent)}</td></tr>`;
     };
     const GROUPS = [['playoff', 'Playoffs'], ['consolation', 'Consolation bracket'], ['out', 'Missed both']];
     app.innerHTML = `
@@ -1373,8 +1377,8 @@ async function viewStandings() {
       </div>
       <h2 class="awhead">${season} ${st?.done ? 'Final standings' : 'Standings'}</h2>
       ${st ? `<table class="capboard standings">
-        <thead><tr><th>Team</th><th>W-L</th><th>PF</th><th>PA</th><th>Spent</th></tr></thead>
-        ${GROUPS.map(([g, label]) => { const list = st.rows.map((x, i) => [x, i]).filter(([x]) => x.group === g); return list.length ? `<tbody class="g-${g}"><tr class="grp"><th colspan="5">${label}</th></tr>${list.map(([x, i]) => standRow(x, i)).join('')}</tbody>` : ''; }).join('')}
+        <thead><tr><th>Team</th><th>Win %</th><th>W-L</th><th>PF</th><th>PA</th><th>Spent</th></tr></thead>
+        ${GROUPS.map(([g, label]) => { const list = st.rows.map((x, i) => [x, i]).filter(([x]) => x.group === g); return list.length ? `<tbody class="g-${g}"><tr class="grp"><th colspan="6">${label}</th></tr>${list.map(([x, i]) => standRow(x, i)).join('')}</tbody>` : ''; }).join('')}
       </table>` : `<p class="muted">${err ? `Couldn't load the standings. ${esc(err)}` : 'Loading from Sleeper…'}</p>`}`;
   };
   draw({});
@@ -1458,24 +1462,26 @@ async function viewTrophies() {
   const historyHtml = () => {
     if (seasons.some((y) => !all[y])) return `<p class="muted">${err ? `Couldn't load the league history. ${esc(err)}` : 'Loading from Sleeper…'}</p>`;
     const rows = Object.values(S.teams).map((t) => {
-      const r = { id: t.id, name: t.name, order: t.sort_order, w: 0, l: 0, t: 0, pf: 0, pa: 0, spent: 0 };
+      const r = { id: t.id, name: t.name, order: t.sort_order, w: 0, l: 0, t: 0, pf: 0, pa: 0, spent: 0, won: 0 };
       for (const y of seasons) {
         const x = all[y].rows.find((z) => byRoster[z.roster_id] === t.id);
         if (x) for (const k of ['w', 'l', 't', 'pf', 'pa']) r[k] += x[k];
+        r.won += Math.round((PAYOUT[x?.finish] || 0) * teams.filter((z) => z.season === y).reduce((sum, z) => sum + Number(z.spent || 0), 0));
         r.spent += Number(teams.find((z) => z.season === y && z.team_id === t.id)?.spent || 0);
       }
-      const games = r.w + r.l + r.t;
-      return { ...r, pct: games ? (r.w + r.t / 2) / games : 0 };
+      return { ...r, pct: winPct(r), net: r.won - r.spent };
     });
+    // 1st to 10th is the all-time record, and stays with the team however the table is sorted
+    rows.sort((a, b) => b.pct - a.pct || b.pf - a.pf || a.order - b.order).forEach((r, i) => { r.place = i + 1; });
     const [key, dir] = histSort;
-    rows.sort((a, b) => (key === 'name' ? a.name.localeCompare(b.name) : a[key] - b[key]) * dir || b.pf - a.pf || a.order - b.order);
+    rows.sort((a, b) => (key === 'name' ? a.name.localeCompare(b.name) : a[key] - b[key]) * dir || a.place - b.place);
     const head = (k, label) => `<th ${k === key ? `aria-sort="${dir > 0 ? 'ascending' : 'descending'}"` : ''}><button type="button" data-hist="${k}">${label}</button></th>`;
-    return `<table class="capboard standings history">
-      <thead><tr>${head('name', 'Team')}${head('pct', 'W-L')}${head('pf', 'PF')}${head('pa', 'PA')}${head('spent', 'Spent')}</tr></thead>
+    return `<div class="scrollx"><table class="capboard standings history">
+      <thead><tr>${head('name', 'Team')}${head('pct', 'Win %')}${head('w', 'W-L')}${head('pf', 'PF')}${head('pa', 'PA')}${head('won', 'Winnings')}${head('spent', 'Spent')}${head('net', 'Difference')}</tr></thead>
       <tbody>${rows.map((r) => `
-        <tr class="${r.id === myTeamId() ? 'me' : ''}"><td><a href="${r.id === myTeamId() ? '#/org' : `#/league/${r.id}`}">${esc(r.name)}</a></td>
-          <td>${recordText(r)}</td><td>${num(r.pf, 0)}</td><td>${num(r.pa, 0)}</td><td class="cmax">${money(r.spent)}</td></tr>`).join('')}</tbody>
-    </table>`;
+        <tr class="${r.id === myTeamId() ? 'me' : ''}"><td><div class="steam"><span class="place">${r.place}${ORD[r.place]?.slice(1) || 'th'}</span><a href="${r.id === myTeamId() ? '#/org' : `#/league/${r.id}`}">${esc(r.name)}</a></div></td>
+          <td>${pctText(r)}</td><td>${recordText(r)}</td><td>${num(r.pf, 0)}</td><td>${num(r.pa, 0)}</td><td>${money(r.won)}</td><td>${money(r.spent)}</td><td class="${r.net < 0 ? 'neg' : 'cmax'}">${r.net > 0 ? '+' : ''}${money(r.net)}</td></tr>`).join('')}</tbody>
+    </table></div>`;
   };
   const showHistory = () => {
     const box = document.getElementById('leagueHistory');

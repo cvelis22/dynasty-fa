@@ -213,6 +213,7 @@ export function seasonStandings({ league, rosters, winners, losers }) {
   rows.sort((a, b) => playoff.has(b.roster_id) - playoff.has(a.roster_id) || (done && playoff.has(a.roster_id) ? place[a.roster_id] - place[b.roster_id] : 0));
   const top = (b) => b.find((m) => m.p === 1)?.w || null;
   const second = new Set(losers.filter((m) => m.r === 1).flatMap((m) => [m.t1, m.t2]).filter(Number.isInteger));
+  for (const x of rows) x.finish = place[x.roster_id] || null; // only once that game is decided
   for (const x of rows) x.group = playoff.has(x.roster_id) ? 'playoff' : second.has(x.roster_id) ? 'consolation' : 'out';
   // can still win it all: no loss yet in a game that leads to the final
   const lost = new Set(winners.filter((m) => m.l && (!m.p || m.p === 1)).map((m) => m.l));
