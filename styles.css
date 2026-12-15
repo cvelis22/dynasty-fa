@@ -689,6 +689,8 @@ button.sresult:hover { border-color: var(--accent); }
 @media (min-width: 640px) { .cupart svg { width: 190px; } .cuptext { text-align: left; } .alive { justify-content: flex-start; } .cuptext > b { font-size: 2.6rem; } }
 .awhead { flex: 1; margin: 22px 0 10px; font-size: 1.15rem; font-style: italic; font-weight: 900; text-transform: uppercase; }
 .dtoolbar .awhead { margin: 0; }
+.awhead.first { margin-top: 4px; }
+.casehead { margin-top: 20px; }
 /* trophy case: wooden shelves with a light over each trophy */
 .tcase { border: 8px solid #3a2415; border-radius: 12px; background: linear-gradient(#141b38, #0a0f24); box-shadow: inset 0 0 40px rgba(0,0,0,.7), 0 8px 24px rgba(0,0,0,.4); overflow: hidden; }
 .shelf { display: flex; flex-wrap: wrap; justify-content: center; padding-bottom: 14px; }

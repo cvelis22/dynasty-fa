@@ -1498,14 +1498,14 @@ async function viewTrophies() {
   const draw = () => {
     app.innerHTML = `
       ${leagueHead('trophies')}${GOLD_DEFS}
-      <div class="dtoolbar"><h2 class="awhead">Trophy case</h2>${S.me.is_commissioner ? '<a class="accent small" href="#/settings/awards">Enter winners →</a>' : ''}</div>
-      <div class="casewrap"><div id="caseStage"></div><div id="caseArrows"></div></div>
-      <h2 class="awhead">Champions</h2>
+      <h2 class="awhead first">Champions</h2>
       <div class="wall">${[...seasons].reverse().map((y) => {
         const c = champion(y, all);
         const r = all[y]?.rows.find((x) => byRoster[x.roster_id] === c.id);
         return `<div class="banner ${c.name ? 'won' : ''}"><span>${y}</span>${ICONS.trophy}<b>${esc(c.name || 'To be decided')}</b>${c.name && r ? `<small>${recordText(r)}</small>` : ''}</div>`;
       }).join('')}</div>
+      <div class="dtoolbar casehead"><h2 class="awhead">Trophy case</h2>${S.me.is_commissioner ? '<a class="accent small" href="#/settings/awards">Enter winners →</a>' : ''}</div>
+      <div class="casewrap"><div id="caseStage"></div><div id="caseArrows"></div></div>
       <h2 class="awhead">League history</h2>
       <div id="leagueHistory"></div>`;
     showCase();
