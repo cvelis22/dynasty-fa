@@ -185,3 +185,32 @@ export function findPickups({ moves, teams, contracts, released, recorded, since
   }
   return { pickups: out, lastDrop };
 }
+
+// one past or current season: its standings and playoff brackets. Older seasons are found by walking back from the connected league.
+export async function fetchSeason(leagueId, season) {
+  const get = async (id, path) => {
+    const res = await fetch(`${SLEEPER_API}/league/${encodeURIComponent(id)}${path}`, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`Sleeper didn't answer (${res.status}). Try again in a minute.`);
+    return res.json();
+  };
+  let league = await get(leagueId, '');
+  for (let i = 0; i < 30 && Number(league?.season) > season && Number(league.previous_league_id); i++) league = await get(league.previous_league_id, '');
+  if (Number(league?.season) !== season) throw new Error(`Sleeper's ${season} season isn't connected.`);
+  const [rosters, winners, losers] = await Promise.all([get(league.league_id, '/rosters'), get(league.league_id, '/winners_bracket'), get(league.league_id, '/losers_bracket')]);
+  return { league, rosters, winners: winners || [], losers: losers || [] };
+}
+
+// Best to worst. Playoff teams first, in order of finish once their games are decided; everyone else by record, then points.
+export function seasonStandings({ league, rosters, winners, losers }) {
+  const pts = (s, k) => Number(s[k] || 0) + Number(s[`${k}_decimal`] || 0) / 100;
+  const rows = rosters.map(({ roster_id, settings: s }) => ({ roster_id, w: s.wins, l: s.losses, t: s.ties || 0, pf: pts(s, 'fpts'), pa: pts(s, 'fpts_against') }))
+    .sort((a, b) => b.w + b.t / 2 - a.w - a.t / 2 || b.pf - a.pf);
+  const first = winners.filter((m) => m.r === 1).flatMap((m) => [m.t1, m.t2]).filter(Number.isInteger);
+  const playoff = new Set(first.length ? first : rows.slice(0, league.settings?.playoff_teams || 4).map((r) => r.roster_id));
+  const place = {};
+  for (const m of winners) if (m.p && m.w && m.l) { place[m.w] = m.p; place[m.l] = m.p + 1; }
+  const done = [...playoff].every((id) => place[id]);
+  rows.sort((a, b) => playoff.has(b.roster_id) - playoff.has(a.roster_id) || (done && playoff.has(a.roster_id) ? place[a.roster_id] - place[b.roster_id] : 0));
+  const top = (b) => b.find((m) => m.p === 1)?.w || null;
+  return { rows, done, champion: top(winners), consolation: top(losers) };
+}

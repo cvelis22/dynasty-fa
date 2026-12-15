@@ -1,7 +1,7 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { SUPABASE_URL, SUPABASE_KEY, LEAGUE_NAME, MONEY } from './config.js?v=23';
 import { ICONS, SILHOUETTE } from './icons.js?v=22';
-import { fetchSleeper, compareSleeper, fetchMoves, findPickups, readTrade, tradeImpact, releaseCost, fetchDraftOrderData, draftOrder } from './sleeper.js?v=25';
+import { fetchSleeper, compareSleeper, fetchMoves, findPickups, readTrade, tradeImpact, releaseCost, fetchDraftOrderData, draftOrder, fetchSeason, seasonStandings } from './sleeper.js?v=27';
 import { ROOKIES } from './rookies.js?v=26';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
@@ -225,7 +225,7 @@ function route() {
   routeId++;
   const views = {
     center: () => (parts[1] === 'draft' ? viewDraft(parts[2]) : parts[1] === 'my' ? viewMy() : viewAuctions(parts[1] || 'live')),
-    league: () => (Number(parts[1]) ? viewTeam(Number(parts[1]), parts[2]) : viewLeague()),
+    league: () => (Number(parts[1]) ? viewTeam(Number(parts[1]), parts[2]) : (LEAGUE_VIEWS[parts[1]] || viewLeague)(parts[2])),
     org: () => viewTeam(myTeamId(), parts[1]),
     alerts: viewAlerts,
     settings: () => viewSettings(parts[1]),
@@ -233,8 +233,8 @@ function route() {
   };
   if (!views[tab]) tab = 'center';
   document.body.classList.toggle('madden', tab === 'center');
-  document.body.classList.toggle('wide', (tab === 'league' && !Number(parts[1])) || (tab === 'center' && parts[1] === 'draft' && parts[2] === 'rankings'));
-  document.body.classList.toggle('teamwide', tab === 'org' || (tab === 'league' && !!Number(parts[1])));
+  document.body.classList.toggle('wide', (tab === 'league' && !parts[1]) || (tab === 'center' && parts[1] === 'draft' && parts[2] === 'rankings'));
+  document.body.classList.toggle('teamwide', tab === 'org' || (tab === 'league' && !!parts[1]));
   renderNav(tab === 'nicetry' ? 'settings' : tab);
   window.scrollTo(0, 0);
   const left = leftScreen();
@@ -1012,6 +1012,12 @@ function depthHtml(contracts, allPicks) {
     </div>`;
 }
 
+// top of every League page
+const leagueHead = (sub) => `
+    <div class="dtoolbar"><h1 class="ltitle">League</h1></div>
+    <div class="mtabs ltabs">${[['', 'DEPTH'], ['block', 'TRADE BLOCK'], ['salary', 'SALARIES'], ['trophies', 'TROPHIES']]
+    .map(([k, label]) => `<a href="#/league${k && `/${k}`}" class="${k === sub ? 'on' : ''}">${label}</a>`).join('')}</div>`;
+
 async function viewLeague() {
   const left = leftScreen();
   await Promise.all([loadLeague(), loadSettings()]);
@@ -1041,8 +1047,337 @@ async function viewLeague() {
       </div>`;
   };
   app.innerHTML = `
-    <div class="dtoolbar"><h1 class="ltitle">League Depth Chart</h1></div>
+    ${leagueHead('')}
     <div class="lboard">${teams.map(col).join('')}</div>`;
+}
+
+
+// ---------- League: Trade Block ----------
+let blockFilter = 'ALL';
+let blockForm = ''; // '' | 'add' | 'needs'
+const NEED_OPTIONS = ['QB', 'RB', 'WR', 'TE', 'K', 'PICKS'];
+const posFilters = (list, on, action) => `<div class="mfilters">${list.map((p) => `<button class="mfilter ${p === on ? 'on' : ''} ${p !== 'ALL' ? 'pf-' + p : ''}" data-action="${action}" data-pos="${p}">${p}</button>`).join('')}</div>`;
+const dealEnd = (c) => c.start_year + c.years - 1;
+const needChip = (p) => (p === 'PICKS' ? '<span class="pos">PICKS</span>' : pos(p));
+
+async function viewBlock() {
+  const left = leftScreen();
+  await Promise.all([loadLeague(), loadSettings()]);
+  const [block, needs, contracts, picks] = await Promise.all([
+    q(sb.from('trade_block').select('*,contract:contracts(*,player:players(name,position,nfl_team,age,sleeper_id)),pick:draft_picks(*)').order('created_at', { ascending: false })),
+    q(sb.from('trade_needs').select('*')),
+    q(sb.from('contracts').select('*,player:players(name,position)').eq('team_id', myTeamId())),
+    q(sb.from('draft_picks').select('*').eq('team_id', myTeamId())),
+  ]);
+  if (left()) return;
+  const mine = myTeamId();
+  const need = Object.fromEntries(needs.map((n) => [n.team_id, n]));
+  const shown = block.filter((b) => (blockFilter === 'ALL' ? true : blockFilter === 'PICKS' ? b.pick : b.contract?.player?.position === blockFilter));
+  const teams = Object.values(S.teams)
+    .map((t) => ({ t, list: shown.filter((b) => b.team_id === t.id), need: need[t.id] }))
+    .filter((x) => x.list.length || (blockFilter === 'ALL' && (x.need?.positions.length || x.need?.note)))
+    .sort((a, b) => !!b.list.length - !!a.list.length || new Date(b.list[0]?.created_at || 0) - new Date(a.list[0]?.created_at || 0) || a.t.sort_order - b.t.sort_order);
+  const item = (b) => {
+    const c = b.contract, k = b.pick;
+    return `
+      <div class="bitem">
+        <span class="thead ${k ? 'bpick' : ''}">${headshot(c?.player) ? `<img src="${headshot(c.player)}" alt="" loading="lazy" onerror="this.remove()">` : ''}</span>
+        <div class="binfo">
+          <b>${esc(c ? c.player.name : pickName(k))}</b>
+          <div class="prow">${c ? playerLine(c.player) : '<span class="pmeta">Draft pick</span>'}</div>
+          ${b.note ? `<p class="bnote">“${esc(b.note)}”</p>` : ''}
+        </div>
+        <div class="bdeal"><b>${dealText((c || k).annual_amount, (c || k).years)}</b><small>${c ? `thru ${dealEnd(c)}` : ''}</small>
+          ${b.team_id === mine || S.me.is_commissioner ? `<button type="button" class="ghost tiny" data-action="block-remove" data-id="${b.id}" data-name="${esc(c ? c.player.name : pickName(k))}" data-mine="${b.team_id === mine ? 1 : ''}">Remove</button>` : ''}</div>
+      </div>`;
+  };
+  app.innerHTML = `
+    ${leagueHead('block')}
+    <div class="btnrow bactions">
+      <button type="button" class="${blockForm === 'add' ? 'ghost' : 'primary'}" data-action="block-form" data-form="add">${blockForm === 'add' ? 'Close' : '+ Add to the block'}</button>
+      <button type="button" class="ghost" data-action="block-form" data-form="needs">${blockForm === 'needs' ? 'Close' : 'What I need'}</button>
+    </div>
+    ${blockForm === 'add' ? blockAddHtml(block, contracts, picks) : blockForm === 'needs' ? blockNeedsHtml(need[mine]) : ''}
+    ${posFilters(['ALL', ...NEED_OPTIONS], blockFilter, 'block-filter')}
+    <div class="bteams">${teams.map(({ t, list, need: n }) => `
+      <div class="card bteam ${t.id === mine ? 'me' : ''}">
+        <div class="top"><h3><a href="${t.id === mine ? '#/org' : `#/league/${t.id}`}">${esc(t.name)}</a></h3>${list.length ? `<span class="count">${list.length}</span>` : ''}</div>
+        ${n && (n.positions.length || n.note) ? `<p class="bneeds"><span>LOOKING FOR</span>${n.positions.map(needChip).join('')}${n.note ? ` <em>${esc(n.note)}</em>` : ''}</p>` : ''}
+        ${list.map(item).join('')}
+      </div>`).join('')}</div>
+    ${teams.length ? '' : `<p class="empty">${blockFilter === 'ALL' ? 'Nothing on the trade block yet.' : `No ${blockFilter === 'PICKS' ? 'draft picks' : `${blockFilter}s`} on the block right now.`}</p>`}
+    <p class="muted small bfoot">This is just for advertising. Make your trades in Sleeper like always. Players and picks come off the block when they're traded or released.</p>`;
+
+  const add = document.getElementById('blockAdd');
+  if (add) {
+    const btn = add.querySelector('button.primary');
+    const ids = (name) => [...add.querySelectorAll(`[name=${name}]:checked`)].map((x) => Number(x.value));
+    add.onchange = () => {
+      const n = ids('c').length + ids('k').length;
+      btn.disabled = !n;
+      btn.textContent = n ? `Post ${n} and alert the league` : 'Pick who to post';
+    };
+    add.onsubmit = async (e) => {
+      e.preventDefault();
+      btn.disabled = true;
+      const { error } = await sb.rpc('trade_block_add', { p_contract_ids: ids('c'), p_pick_ids: ids('k'), p_note: add.note.value.trim() || null });
+      if (error) { btn.disabled = false; return toast(errMsg(error), 'bad'); }
+      toast('Posted. The other owners were alerted.', 'good');
+      blockForm = '';
+      blockFilter = 'ALL';
+      if (!left()) viewBlock();
+    };
+  }
+  const nf = document.getElementById('blockNeeds');
+  if (nf) nf.onsubmit = async (e) => {
+    e.preventDefault();
+    const { error } = await sb.rpc('trade_needs_save', { p_positions: [...nf.querySelectorAll('[name=p]:checked')].map((x) => x.value), p_note: nf.note.value.trim() || null });
+    if (error) return toast(errMsg(error), 'bad');
+    toast('Saved.', 'good');
+    blockForm = '';
+    if (!left()) viewBlock();
+  };
+}
+
+function blockAddHtml(block, contracts, picks) {
+  const on = new Set(block.map((b) => (b.contract_id ? `c${b.contract_id}` : `k${b.pick_id}`)));
+  const cs = contracts.filter((c) => dealEnd(c) >= S.settings.season && !on.has(`c${c.id}`)).sort((a, b) => posRank(a.player.position) - posRank(b.player.position) || b.annual_amount - a.annual_amount);
+  const ks = picks.filter((k) => !on.has(`k${k.id}`)).sort((a, b) => a.draft_year - b.draft_year || a.round - b.round);
+  const opt = (name, id, label, sub) => `<label class="check"><input type="checkbox" name="${name}" value="${id}"><span>${label}</span><small>${sub}</small></label>`;
+  return `
+    <form class="card" id="blockAdd">
+      <h3>Add to the block</h3>
+      <div class="bpickgrid">
+        ${cs.map((c) => opt('c', c.id, `${pos(c.player.position)} ${esc(c.player.name)}`, dealText(c.annual_amount, c.years))).join('')}
+        ${ks.map((k) => opt('k', k.id, esc(pickName(k)), dealText(k.annual_amount, k.years))).join('')}
+      </div>
+      <label>Note (optional)<input name="note" maxlength="140" placeholder="Looking for a young RB" autocomplete="off"></label>
+      <button class="primary wide" disabled>Pick who to post</button>
+      <p class="muted small">Every other owner gets one phone alert for this post.</p>
+    </form>`;
+}
+
+const blockNeedsHtml = (n) => `
+    <form class="card" id="blockNeeds">
+      <h3>What I need</h3>
+      <div class="bneedopts">${NEED_OPTIONS.map((p) => `<label class="check"><input type="checkbox" name="p" value="${p}" ${n?.positions.includes(p) ? 'checked' : ''}>${needChip(p)}</label>`).join('')}</div>
+      <label>Note (optional)<input name="note" maxlength="140" value="${esc(n?.note || '')}" placeholder="Win-now pieces only" autocomplete="off"></label>
+      <button class="primary wide">Save</button>
+      <p class="muted small">Shows next to your team on the block. No alert is sent.</p>
+    </form>`;
+
+// ---------- League: Salary Tables ----------
+const salSort = { teams: ['order', 1], players: ['salary', -1] }; // column, direction
+let salPos = 'ALL';
+let salTeam = '';
+const bySort = ([key, dir]) => (a, b) => (typeof a[key] === 'string' ? a[key].localeCompare(b[key]) : a[key] - b[key]) * dir || a.order - b.order;
+const sortHead = (table, key, label) => {
+  const [k, dir] = salSort[table];
+  return `<th ${k === key ? `aria-sort="${dir > 0 ? 'ascending' : 'descending'}"` : ''}><button type="button" data-action="sal-sort" data-table="${table}" data-key="${key}">${label}${k === key ? (dir > 0 ? ' ▲' : ' ▼') : ''}</button></th>`;
+};
+
+async function viewSalaries(sub) {
+  const left = leftScreen();
+  await Promise.all([loadLeague(), loadSettings()]);
+  const players = sub === 'players';
+  const data = players
+    ? await q(sb.from('contracts').select('*,player:players(name,position,nfl_team,age,sleeper_id)'))
+    : await q(sb.from('team_cap_years').select('*').order('season'));
+  if (left()) return;
+  app.innerHTML = `
+    ${leagueHead('salary')}
+    <div class="seg full"><a href="#/league/salary" class="${players ? '' : 'on'}">Teams</a><a href="#/league/salary/players" class="${players ? 'on' : ''}">Players</a></div>
+    ${players ? salPlayersHtml(data) : salTeamsHtml(data)}`;
+  const pick = document.getElementById('salTeam');
+  if (pick) pick.onchange = () => { salTeam = pick.value; viewSalaries(sub); };
+}
+
+function salTeamsHtml(capYears) {
+  const seasons = [...new Set(capYears.map((y) => y.season))].sort();
+  const cap = Number(S.settings.salary_cap);
+  const rows = Object.values(S.teams).map((t) => {
+    const c = S.caps[t.id] || {};
+    return { id: t.id, name: t.name, order: t.sort_order, rostered: filled(S.caps[t.id]), min: c.min_deals ?? 0, max: Number(c.max_offer ?? 0),
+      ...Object.fromEntries(seasons.map((y) => [`y${y}`, Number(capYears.find((x) => x.team_id === t.id && x.season === y)?.total ?? 0)])) };
+  });
+  const sum = (k) => rows.reduce((a, r) => a + r[k], 0);
+  return `
+    <div class="card">
+      <h3>Team salaries <span class="count">Cap ${money(cap)}</span></h3>
+      <div class="scrollx"><table class="captable sorttable teamsal">
+        <thead><tr>${sortHead('teams', 'name', 'Team')}${sortHead('teams', 'max', 'Max offer')}${seasons.map((y) => sortHead('teams', `y${y}`, y)).join('')}${sortHead('teams', 'rostered', 'Roster')}${sortHead('teams', 'min', 'Min')}</tr></thead>
+        <tbody>${rows.sort(bySort(salSort.teams)).map((r) => `
+          <tr class="${r.id === myTeamId() ? 'me' : ''}"><td><a href="${r.id === myTeamId() ? '#/org/salary' : `#/league/${r.id}/salary`}">${esc(r.name)}</a></td>
+            <td class="${r.max < 0 ? 'neg' : 'pos-n'}">${money(r.max)}</td>${seasons.map((y) => `<td>${money(r[`y${y}`])}</td>`).join('')}<td>${r.rostered}</td><td>${r.min}</td></tr>`).join('')}
+          <tr class="tot"><td>League</td><td>—</td>${seasons.map((y) => `<td>${money(sum(`y${y}`))}</td>`).join('')}<td>${sum('rostered')}</td><td>${sum('min')}</td></tr></tbody>
+      </table></div>
+      <p class="muted small">Each year is the team's cap number: salaries and picks, plus dead cap, minus received cap. Min is how many ${MONEY}1/1yr players a team has; those don't count against the cap. Tap a column to sort.</p>
+    </div>`;
+}
+
+function salPlayersHtml(contracts) {
+  const season = S.settings.season;
+  const rows = contracts.filter((c) => dealEnd(c) >= season).map((c) => ({ c, name: c.player.name, order: posRank(c.player.position), salary: Number(c.annual_amount), thru: dealEnd(c) }))
+    .filter((r) => (salPos === 'ALL' || r.c.player.position === salPos) && (!salTeam || String(r.c.team_id) === salTeam))
+    .sort((a, b) => bySort(salSort.players)(a, b) || a.name.localeCompare(b.name));
+  return `
+    ${posFilters(['ALL', ...POS_ORDER], salPos, 'sal-pos')}
+    <select id="salTeam" class="salteam" aria-label="Team"><option value="">All teams</option>${Object.values(S.teams).sort((a, b) => a.sort_order - b.sort_order).map((t) => `<option value="${t.id}" ${String(t.id) === salTeam ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
+    <div class="card">
+      <h3>Player salaries <span class="count">${rows.length}</span></h3>
+      ${rows.length ? `<table class="captable sorttable playersal">
+        <thead><tr>${sortHead('players', 'name', 'Player')}<th class="wideonly">Team</th>${sortHead('players', 'salary', 'Salary')}${sortHead('players', 'thru', 'Through')}</tr></thead>
+        <tbody>${rows.map(({ c, thru }) => `
+          <tr class="${c.team_id === myTeamId() ? 'me' : ''}"><td><b>${esc(c.player.name)}</b><small>${pos(c.player.position)} ${esc(c.player.nfl_team || 'FA')}<span class="phoneonly"> · ${esc(teamName(c.team_id))}</span></small></td>
+            <td class="wideonly">${esc(teamName(c.team_id))}</td><td><b>${money(c.annual_amount)}</b></td><td>${thru}<small>${yrs(thru - Math.max(season, c.start_year) + 1)}</small></td></tr>`).join('')}</tbody>
+        <tfoot><tr class="tot"><td>Total</td><td class="wideonly"></td><td>${money(rows.reduce((a, r) => a + r.salary, 0))}</td><td></td></tr></tfoot>
+      </table>` : '<p class="empty">No players match.</p>'}
+    </div>`;
+}
+
+// ---------- League: Trophy Room ----------
+// kind: who wins it. A player award also shows the winner's team.
+const AWARDS = [
+  ['cup', 'Swetts Cup Winner', 'League champion', 'team'],
+  ['coach', 'Coach of the Year', '', 'team'],
+  ['consolation', 'Consolation Bracket Winner', '', 'team'],
+  ['improved', 'Most Improved Team', '', 'team'],
+  ['mvp', 'Most Valuable Player', '', 'player'],
+  ['rookie', 'Rookie of the Year', '', 'player'],
+  ['post_mvp', 'Most Valuable Player', 'Postseason', 'player'],
+  ['qb', 'Shame Moriarty Award', 'Best QB', 'player'],
+  ['rb', 'Stevan Ridley Award', 'Best RB', 'player'],
+  ['wr', "Helman's Mayo Award", 'Best WR', 'player'],
+  ['te', "Supercut's Award", 'Best TE', 'player'],
+  ['k', 'Golden Boot Award', 'Best K', 'player'],
+  ['bench', 'Jamal Crawford Award', 'Best bench/flex option', 'player'],
+  ['deal', "Mario's Best Deal in Town Award", 'Best value deal', 'player'],
+].map(([key, name, sub, kind]) => ({ key, name, sub, kind }));
+let trophySeason = null;
+const nameKey = (n) => String(n || '').toLowerCase().replace(/[^a-z]/g, '');
+
+async function viewTrophies() {
+  const left = leftScreen();
+  await Promise.all([loadLeague(), loadSettings()]);
+  const [teams, awards, players] = await Promise.all([
+    q(sb.from('season_teams').select('*')), q(sb.from('season_awards').select('*')), q(sb.from('players').select('name,position,sleeper_id')),
+  ]);
+  if (left()) return;
+  const seasons = [...new Set(teams.map((t) => t.season))].sort((a, b) => b - a);
+  const season = seasons.includes(trophySeason) ? trophySeason : seasons[0];
+  if (!season) { app.innerHTML = `${leagueHead('trophies')}<p class="empty">No seasons yet.</p>`; return; }
+  const entered = Object.fromEntries(awards.filter((a) => a.season === season).map((a) => [a.award, a]));
+  const roster = teams.filter((t) => t.season === season);
+  const draw = (st, err) => {
+    const byRoster = Object.fromEntries(Object.values(S.teams).map((t) => [t.sleeper_roster_id, t.id]));
+    const nameThen = (id) => roster.find((t) => t.team_id === id)?.team_name || teamName(id);
+    // the two bracket winners come from Sleeper unless the commissioner typed something else
+    const win = (key) => {
+      const a = entered[key];
+      if (a?.winner_team_id || a?.winner_player) return a;
+      const auto = key === 'cup' ? st?.champion : key === 'consolation' ? st?.consolation : null;
+      return auto ? { ...a, winner_team_id: byRoster[auto] } : a;
+    };
+    const photo = (n) => headshot(players.find((p) => nameKey(p.name) === nameKey(n)));
+    const card = (w) => {
+      const a = win(w.key);
+      const none = a?.winner_player === 'N/A';
+      const who = none ? 'Not awarded' : a?.winner_player || (a?.winner_team_id && nameThen(a.winner_team_id));
+      const pic = a?.winner_player && photo(a.winner_player);
+      const second = [a?.runner_player, a?.runner_team_id && nameThen(a.runner_team_id)].filter((x) => x && x !== 'N/A').join(', ');
+      return `
+        <div class="award ${who && !none ? 'won' : ''}">
+          <span class="thead awardpic">${pic ? `<img src="${pic}" alt="" loading="lazy" onerror="this.remove()">` : ICONS.trophy}</span>
+          <div><span class="awname">${esc(w.name)}${w.sub ? ` <small>${esc(w.sub)}</small>` : ''}</span>
+            <b>${esc(who || 'To be decided')}</b>
+            ${a?.winner_player && !none && a.winner_team_id ? `<small>${esc(nameThen(a.winner_team_id))}</small>` : ''}
+            ${second ? `<small class="second">Runner-up: ${esc(second)}</small>` : ''}</div>
+        </div>`;
+    };
+    const champ = win('cup');
+    const champName = champ?.winner_team_id ? nameThen(champ.winner_team_id) : champ?.winner_player;
+    app.innerHTML = `
+      ${leagueHead('trophies')}
+      ${seasons.length > 1 ? `<div class="subtabs">${seasons.map((y) => `<button type="button" class="mfilter ${y === season ? 'on' : ''}" data-action="trophy-season" data-season="${y}">${y}</button>`).join('')}</div>` : ''}
+      <div class="cup ${champName ? 'won' : ''}">${ICONS.trophy}<span>${season} SWETTS CUP</span><b>${esc(champName || 'To be decided')}</b></div>
+      <div class="card">
+        <h3>${st?.done ? 'Final standings' : 'Standings so far'} <span class="count">${season}</span></h3>
+        ${st ? `<table class="captable standings">
+          <thead><tr><th>Team</th><th>W-L</th><th>PF</th><th>PA</th><th>Spent</th></tr></thead>
+          <tbody>${st.rows.map((x, i) => {
+            const id = byRoster[x.roster_id];
+            const t = roster.find((y) => y.team_id === id);
+            return `<tr class="${id === myTeamId() ? 'me' : ''}"><td><span class="place">${i + 1}</span><span><b>${esc(nameThen(id))}</b>${t?.mvp ? `<small>MVP: ${esc(t.mvp)}</small>` : ''}</span></td>
+              <td>${x.w}-${x.l}${x.t ? `-${x.t}` : ''}</td><td>${num(x.pf, 1)}</td><td>${num(x.pa, 1)}</td><td>${money(t?.spent)}</td></tr>`;
+          }).join('')}</tbody></table>` : `<p class="muted">${err ? `Couldn't load the standings. ${esc(err)}` : 'Loading from Sleeper…'}</p>`}
+      </div>
+      <div class="dtoolbar"><h2 class="awhead">Awards</h2>${S.me.is_commissioner ? '<a class="accent small" href="#/settings/awards">Enter winners →</a>' : ''}</div>
+      <div class="awards">${AWARDS.map(card).join('')}</div>`;
+  };
+  draw(null);
+  try {
+    const data = await fetchSeason(S.settings.sleeper_league_id, season);
+    if (!left()) draw(seasonStandings(data));
+  } catch (e) { if (!left()) draw(null, errMsg(e)); }
+}
+
+const LEAGUE_VIEWS = { block: viewBlock, salary: viewSalaries, trophies: viewTrophies };
+
+// Commish -> Awards: Cole and Aidan enter the winners. Only what changed is saved, so two people can fill it in.
+async function cAwards(body) {
+  const [teams, awards, players] = await Promise.all([
+    q(sb.from('season_teams').select('*')), q(sb.from('season_awards').select('*')), q(sb.from('players').select('name').order('name')),
+  ]);
+  if (!document.body.contains(body)) return;
+  const seasons = [...new Set(teams.map((t) => t.season))].sort((a, b) => b - a);
+  const season = seasons.includes(trophySeason) ? trophySeason : seasons[0];
+  if (!season) { body.innerHTML = '<p class="empty">No seasons yet.</p>'; return; }
+  const have = Object.fromEntries(awards.filter((a) => a.season === season).map((a) => [a.award, a]));
+  const roster = teams.filter((t) => t.season === season).sort((a, b) => (S.teams[a.team_id]?.sort_order ?? 0) - (S.teams[b.team_id]?.sort_order ?? 0));
+  const teamSel = (name, val, label, na) => `<select name="${name}" aria-label="${label}"><option value="">Team…</option>${na == null ? '' : `<option value="na" ${na ? 'selected' : ''}>Not awarded</option>`}${roster.map((t) => `<option value="${t.team_id}" ${t.team_id === val ? 'selected' : ''}>${esc(t.team_name)}</option>`).join('')}</select>`;
+  const text = (name, val, label) => `<input name="${name}" list="awardPlayers" maxlength="80" value="${esc(val || '')}" placeholder="${label}" aria-label="${label}" autocomplete="off">`;
+  const side = (w, who, label) => {
+    const a = have[w.key] || {};
+    return `<div class="awside"><span class="muted small">${label}</span>${w.kind === 'player' ? text(`${w.key}.${who}_player`, a[`${who}_player`], 'Player') : ''}${teamSel(`${w.key}.${who}_team_id`, a[`${who}_team_id`], `${label} team`, w.kind === 'team' ? a[`${who}_player`] === 'N/A' : null)}</div>`;
+  };
+  body.innerHTML = `
+    ${seasons.length > 1 ? `<div class="subtabs">${seasons.map((y) => `<button type="button" class="mfilter ${y === season ? 'on' : ''}" data-action="award-season" data-season="${y}">${y}</button>`).join('')}</div>` : ''}
+    <form id="awardForm">
+      <datalist id="awardPlayers">${players.map((p) => `<option value="${esc(p.name)}">`).join('')}</datalist>
+      <p class="muted small">These show in League → Trophies as soon as you save. The Swetts Cup and consolation winners fill in from Sleeper by themselves; enter one here only to change it. If nobody gets an award, choose Not awarded, or type N/A for a player award.</p>
+      ${AWARDS.map((w) => `
+      <div class="card awedit"><h3>${esc(w.name)} ${w.sub ? `<span class="count">${esc(w.sub)}</span>` : ''}</h3>
+        <div class="row2">${side(w, 'winner', 'Winner')}${side(w, 'runner', 'Runner-up')}</div></div>`).join('')}
+      <div class="card"><h3>Team MVPs</h3><div class="row2">${roster.map((t) => `<label>${esc(t.team_name)}<input name="mvp.${t.team_id}" list="awardPlayers" maxlength="80" value="${esc(t.mvp || '')}" autocomplete="off"></label>`).join('')}</div></div>
+      <button class="primary wide">Save awards</button>
+    </form>`;
+  const f = document.getElementById('awardForm');
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = f.querySelector('button.primary');
+    const FIELDS = ['winner_player', 'winner_team_id', 'runner_player', 'runner_team_id'];
+    const rows = AWARDS.map((w) => {
+      const a = have[w.key] || {};
+      const row = { season, award: w.key };
+      for (const k of FIELDS) {
+        const el = f.elements[`${w.key}.${k}`];
+        const v = el ? el.value.trim() : '';
+        // team awards have no player box; "Not awarded" is kept as N/A in the player column
+        if (!el) row[k] = f.elements[`${w.key}.${k.replace('_player', '_team_id')}`].value === 'na' ? 'N/A' : null;
+        else row[k] = v === '' || v === 'na' ? null : k.endsWith('_id') ? Number(v) : v;
+      }
+      return FIELDS.some((k) => (row[k] ?? null) !== (a[k] ?? null)) ? { ...row, updated_at: new Date().toISOString() } : null;
+    }).filter(Boolean);
+    const mvps = roster.map((t) => ({ t, v: f.elements[`mvp.${t.team_id}`].value.trim() || null })).filter((x) => x.v !== (x.t.mvp || null));
+    if (!rows.length && !mvps.length) return toast('Nothing has changed.');
+    btn.disabled = true;
+    try {
+      if (rows.length) await q(sb.from('season_awards').upsert(rows));
+      for (const { t, v } of mvps) await q(sb.from('season_teams').update({ mvp: v }).eq('season', season).eq('team_id', t.team_id));
+      toast('Awards saved.', 'good');
+      if (document.body.contains(body)) await cAwards(body);
+    } catch (err) { btn.disabled = false; toast(errMsg(err), 'bad'); }
+  };
 }
 
 // ======================================================================
@@ -1184,7 +1519,7 @@ async function viewAlerts() {
     <div class="card">
       <div class="top"><h3>Alerts</h3>${notes.some((n) => !n.read_at) ? '<button class="ghost tiny" data-action="mark-read">Mark all read</button>' : ''}</div>
       ${notes.length ? `<div class="notes">${notes.map((n) => `
-        <a class="note ${n.read_at ? '' : 'unread'}" href="${n.auction_id ? `#/a/${n.auction_id}` : '#/alerts'}">
+        <a class="note ${n.read_at ? '' : 'unread'}" href="${n.auction_id ? `#/a/${n.auction_id}` : n.link?.startsWith('#/') ? esc(n.link) : '#/alerts'}">
           <b>${esc(n.title)}</b><span class="muted small">${esc(n.body || '')}</span><span class="muted tiny">${when(n.created_at)}</span></a>`).join('')}</div>`
         : '<p class="muted">No alerts yet.</p>'}
     </div>
@@ -1243,13 +1578,13 @@ const likeSafe = (s) => s.replace(/[%_,()]/g, ' ').trim();
 
 async function viewCommish(tab) {
   const left = leftScreen();
-  const tabs = [['review', 'Review'], ['nominate', 'Nominate'], ['players', 'Players'], ['trades', 'Moves'], ['sleeper', 'Sleeper'], ['owners', 'Teams & Owners'], ['rules', 'Rules'], ['export', 'Export'], ['account', 'My Account']];
+  const tabs = [['review', 'Review'], ['nominate', 'Nominate'], ['players', 'Players'], ['trades', 'Moves'], ['sleeper', 'Sleeper'], ['awards', 'Awards'], ['owners', 'Teams & Owners'], ['rules', 'Rules'], ['export', 'Export'], ['account', 'My Account']];
   app.innerHTML = `
     <div class="dtoolbar"><h1 class="ltitle">Commish Settings</h1></div>
     <div class="subtabs">${tabs.map(([k, l]) => `<a href="#/settings/${k}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div>
     <div id="cbody"><p class="empty">Loading…</p></div>`;
   const body = document.getElementById('cbody');
-  const views = { review: cReview, nominate: cNominate, owners: cOwners, players: cPlayers, trades: cTrades, sleeper: cSleeper, rules: cRules, export: cExport, account: cAccount };
+  const views = { review: cReview, nominate: cNominate, owners: cOwners, players: cPlayers, trades: cTrades, sleeper: cSleeper, awards: cAwards, rules: cRules, export: cExport, account: cAccount };
   await loadLeague();
   if (left()) return;
   await (views[tab] || cReview)(body);
@@ -2043,6 +2378,23 @@ const actions = {
   'open-auction': ({ id }) => openAuction(Number(id)),
   'close-auction': () => closeAuction(),
   noop: () => {},
+  'block-form': ({ form }) => { blockForm = blockForm === form ? '' : form; viewBlock(); },
+  'block-filter': ({ pos: p }) => { blockFilter = p; viewBlock(); },
+  'block-remove': async ({ id, name, mine }) => {
+    if (!confirm(`Take ${name} off the block?${mine ? '' : " This is another team's listing."}`)) return;
+    const { error } = await sb.rpc('trade_block_remove', { p_id: Number(id) });
+    if (error) throw error;
+    toast(`${name} is off the block.`, 'good');
+    viewBlock();
+  },
+  'sal-pos': ({ pos: p }) => { salPos = p; viewSalaries('players'); },
+  'sal-sort': ({ table, key }) => {
+    const [k, dir] = salSort[table];
+    salSort[table] = [key, k === key ? -dir : key === 'name' ? 1 : -1];
+    viewSalaries(table === 'players' ? 'players' : '');
+  },
+  'trophy-season': ({ season }) => { trophySeason = Number(season); viewTrophies(); },
+  'award-season': ({ season }) => { trophySeason = Number(season); cAwards(document.getElementById('cbody')); },
   'sign-out': async () => { await disablePush().catch(() => {}); await sb.auth.signOut(); location.hash = '#/'; },
   'push-on': async (_d, btn) => {
     btn.disabled = true;
