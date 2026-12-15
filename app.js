@@ -2,7 +2,7 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 import { SUPABASE_URL, SUPABASE_KEY, LEAGUE_NAME, MONEY } from './config.js?v=23';
 import { ICONS, SILHOUETTE } from './icons.js?v=22';
 import { fetchSleeper, compareSleeper, fetchMoves, findPickups, readTrade, tradeImpact, releaseCost, fetchDraftOrderData, draftOrder } from './sleeper.js?v=25';
-import { ROOKIES } from './rookies.js?v=25';
+import { ROOKIES } from './rookies.js?v=26';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const app = document.getElementById('app');
@@ -233,7 +233,7 @@ function route() {
   };
   if (!views[tab]) tab = 'center';
   document.body.classList.toggle('madden', tab === 'center');
-  document.body.classList.toggle('wide', tab === 'league' && !Number(parts[1]));
+  document.body.classList.toggle('wide', (tab === 'league' && !Number(parts[1])) || (tab === 'center' && parts[1] === 'draft' && parts[2] === 'rankings'));
   document.body.classList.toggle('teamwide', tab === 'org' || (tab === 'league' && !!Number(parts[1])));
   renderNav(tab === 'nicetry' ? 'settings' : tab);
   window.scrollTo(0, 0);
@@ -461,6 +461,7 @@ function draftOrderHtml({ slots, playoffsDone, consolationDone, consolationTeamI
     }).join('')}`;
 }
 
+const collegeShot = (id) => `https://a.espncdn.com/combiner/i?img=/i/headshots/college-football/players/full/${encodeURIComponent(id)}.png&w=200&h=146`;
 function rookieRankingsHtml() {
   const { players, sources, updated, season, depth } = ROOKIES;
   const list = players.map((p, i) => ({ ...p, rank: i + 1 })).filter((p) => rookiePosFilter === 'ALL' || p.pos === rookiePosFilter);
@@ -470,14 +471,17 @@ function rookieRankingsHtml() {
     </div>
     <div class="card">
       <h3>${season} Rookies <span class="count">Superflex</span></h3>
+      <div class="rlist">
       <div class="rrow dhead"><span>#</span><span>PLAYER</span><span>AVG</span><span>RANGE</span></div>
       ${list.map((p) => `
       <div class="rrow">
         <span class="dslot">${p.rank}</span>
+        <span class="rshot">${p.espn ? `<picture><source media="(min-width: 900px)" srcset="${collegeShot(p.espn)}"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" alt="" loading="lazy" onerror="this.remove()"></picture>` : ''}</span>
         <span><b>${esc(p.name)}</b><span class="prow">${pos(p.pos)}<span class="pmeta">${esc(p.college)}</span></span></span>
         <span class="ravg">${p.avg.toFixed(1)}</span>
         <span class="rrange">${p.hi === p.lo ? p.hi : `${p.hi}–${p.lo}`}<small>${p.n} of ${sources.length} sites</small></span>
       </div>`).join('')}
+      </div>
     </div>
     <div class="card small">
       <h3>How this is made</h3>
