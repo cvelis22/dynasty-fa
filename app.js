@@ -1,7 +1,8 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { SUPABASE_URL, SUPABASE_KEY, LEAGUE_NAME, MONEY } from './config.js?v=23';
 import { ICONS, SILHOUETTE } from './icons.js?v=22';
-import { fetchSleeper, compareSleeper, fetchMoves, findPickups, readTrade, tradeImpact, releaseCost } from './sleeper.js';
+import { fetchSleeper, compareSleeper, fetchMoves, findPickups, readTrade, tradeImpact, releaseCost, fetchDraftOrderData, draftOrder } from './sleeper.js?v=25';
+import { ROOKIES } from './rookies.js?v=25';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const app = document.getElementById('app');
@@ -223,7 +224,7 @@ function route() {
   S.live = null;
   routeId++;
   const views = {
-    center: () => (parts[1] === 'draft' ? viewDraft() : parts[1] === 'my' ? viewMy() : viewAuctions(parts[1] || 'live')),
+    center: () => (parts[1] === 'draft' ? viewDraft(parts[2]) : parts[1] === 'my' ? viewMy() : viewAuctions(parts[1] || 'live')),
     league: () => (Number(parts[1]) ? viewTeam(Number(parts[1]), parts[2]) : viewLeague()),
     org: () => viewTeam(myTeamId(), parts[1]),
     alerts: viewAlerts,
@@ -375,7 +376,7 @@ function renderPending() {
 // ======================================================================
 let auctionPosFilter = 'ALL';
 
-// top of every Off-Season Center screen. sub = live | next | my | results | draft
+// top of every Off-Season Center screen. sub = live | my | results | draft
 function centerHead(sub, counts = []) {
   const cap = S.myCap;
   const n = (st) => counts.filter((c) => c.status === st).length;
@@ -393,25 +394,104 @@ function centerHead(sub, counts = []) {
       <a href="#/center/draft" class="${sub === 'draft' ? 'on' : ''}">Draft</a>
     </div>
     ${sub === 'draft' ? '' : `<div class="mtabs">
-      ${t('live', `LIVE <small>${n('open')}</small>`)}${t('next', `UP NEXT <small>${n('queued')}</small>`)}${t('my', 'MY BIDS')}${t('results', 'RESULTS')}
+      ${t('live', `LIVE <small>${n('open')}</small>`)}${t('my', 'MY BIDS')}${t('results', 'RESULTS')}
     </div>`}`;
 }
-const auctionCounts = () => q(sb.from('auctions').select('status').in('status', ['open', 'queued']));
+const auctionCounts = () => q(sb.from('auctions').select('status').eq('status', 'open'));
 
-async function viewDraft() {
+let rookiePosFilter = 'ALL';
+async function viewDraft(sub) {
   const left = leftScreen();
+  const rankings = sub === 'rankings';
   await loadLeague();
   if (left()) return;
   app.innerHTML = `${centerHead('draft')}
-    <div class="soon">${ICONS.clipboard}<b>Coming soon</b><span>The rookie draft will be tracked here.</span></div>`;
+    <div class="mtabs">
+      <a href="#/center/draft" class="${rankings ? '' : 'on'}">DRAFT ORDER</a>
+      <a href="#/center/draft/rankings" class="${rankings ? 'on' : ''}">ROOKIE RANKINGS</a>
+    </div>
+    <div id="dbody">${rankings ? rookieRankingsHtml() : '<p class="empty">Loading the draft order…</p>'}</div>`;
+  if (rankings) return;
+  let html;
+  try {
+    const season = S.settings.season;
+    const [data, picks] = await Promise.all([
+      fetchDraftOrderData(S.settings.sleeper_league_id, season),
+      q(sb.from('draft_picks').select('*').eq('draft_year', season)),
+    ]);
+    html = draftOrderHtml(draftOrder({ ...data, teams: Object.values(S.teams), picks }), season);
+  } catch (e) {
+    html = `<div class="card error"><p>${esc(errMsg(e))}</p><button class="ghost" type="button" data-action="draft-retry">Try again</button></div>`;
+  }
+  if (!left()) document.getElementById('dbody').innerHTML = html;
+}
+
+function draftOrderHtml({ slots, playoffsDone, consolationDone, consolationTeamId }, season) {
+  if (!slots.length) return `<p class="empty">No ${season} picks to show.</p>`;
+  const byCode = Object.fromEntries(Object.values(S.teams).map((t) => [t.pick_code, t]));
+  const done = playoffsDone && consolationDone;
+  const row = (x) => {
+    const orig = byCode[x.pick.original_team];
+    const traded = orig?.id !== x.pick.team_id;
+    const note = x.moved === 'first' ? 'Won the consolation bracket' : x.moved === 'five' ? 'Moved up 5: won the consolation bracket'
+      : x.pick.round !== x.round ? `Originally a round ${x.pick.round} pick` : '';
+    return `
+      <div class="drow ${x.pick.team_id === myTeamId() ? 'me' : ''}">
+        <span class="dslot">${x.round}.${String(x.slot).padStart(2, '0')}</span>
+        <span class="dorig">${esc(orig?.name || x.pick.original_team)}</span>
+        <span class="darrow">${traded ? '→' : ''}</span>
+        <span class="downer ${traded ? 'traded' : ''}">${esc(teamName(x.pick.team_id))}</span>
+        ${note ? `<span class="dnote">${note}</span>` : ''}
+      </div>`;
+  };
+  const rounds = [...new Set(slots.map((x) => x.round))];
+  return `
+    <div class="callout small">${done
+      ? `Final order for ${season}. ${esc(teamName(consolationTeamId))} won the consolation bracket.`
+      : `<b>Presumed order.</b> Based on the standings so far. It updates as the playoffs finish, and the consolation bracket winner can still move up.`}</div>
+    ${rounds.map((r) => {
+      const list = slots.filter((x) => x.round === r);
+      const k = slots.find((x) => x.pick.round === r)?.pick;
+      return `
+    <div class="card dround">
+      <h3>Round ${r} ${k ? `<span class="count">${dealText(k.annual_amount, k.years)}</span>` : ''}</h3>
+      <div class="drow dhead"><span>PICK</span><span>ORIGINAL TEAM</span><span></span><span>OWNED BY</span></div>
+      ${list.map(row).join('')}
+    </div>`;
+    }).join('')}`;
+}
+
+function rookieRankingsHtml() {
+  const { players, sources, updated, season, depth } = ROOKIES;
+  const list = players.map((p, i) => ({ ...p, rank: i + 1 })).filter((p) => rookiePosFilter === 'ALL' || p.pos === rookiePosFilter);
+  return `
+    <div class="mfilters">
+      ${['ALL', 'QB', 'RB', 'WR', 'TE'].map((p) => `<button class="mfilter ${p === rookiePosFilter ? 'on' : ''} ${p !== 'ALL' ? 'pf-' + p : ''}" data-action="rookie-filter" data-pos="${p}">${p}</button>`).join('')}
+    </div>
+    <div class="card">
+      <h3>${season} Rookies <span class="count">Superflex</span></h3>
+      <div class="rrow dhead"><span>#</span><span>PLAYER</span><span>AVG</span><span>RANGE</span></div>
+      ${list.map((p) => `
+      <div class="rrow">
+        <span class="dslot">${p.rank}</span>
+        <span><b>${esc(p.name)}</b><span class="prow">${pos(p.pos)}<span class="pmeta">${esc(p.college)}</span></span></span>
+        <span class="ravg">${p.avg.toFixed(1)}</span>
+        <span class="rrange">${p.hi === p.lo ? p.hi : `${p.hi}–${p.lo}`}<small>${p.n} of ${sources.length} sites</small></span>
+      </div>`).join('')}
+    </div>
+    <div class="card small">
+      <h3>How this is made</h3>
+      <p class="muted">The average rank across ${sources.length} sites, updated ${esc(updated)}. If a site leaves a player out of its top ${depth}, that counts as ${depth + 1}. Range is the best and worst rank among the sites that list the player. Some of these players could still return to school.</p>
+      ${sources.map((x) => `<p class="rsource"><a class="accent" href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name)}</a> <span class="muted">${esc(x.date)}</span></p>`).join('')}
+    </div>`;
 }
 
 async function viewAuctions(sub) {
   const left = leftScreen();
-  if (!['live', 'next', 'results'].includes(sub)) sub = 'live';
+  if (!['live', 'results'].includes(sub)) sub = 'live';
   S.live = () => viewAuctions(sub);
   await loadLeague();
-  const statuses = { live: ['open'], next: ['queued'], results: ['pending_review', 'awarded'] }[sub] || ['open'];
+  const statuses = { live: ['open'], results: ['pending_review', 'awarded'] }[sub] || ['open'];
   const [auctions, mine, counts] = await Promise.all([
     q(sb.from('auctions').select(AUCTION_SELECT).in('status', statuses).order('id', { ascending: false }).limit(sub === 'results' ? 60 : 200)),
     q(sb.from('bids').select('auction_id').eq('team_id', myTeamId())),
@@ -421,7 +501,6 @@ async function viewAuctions(sub) {
   const myIds = new Set(mine.map((b) => b.auction_id));
   let list = auctions;
   if (sub === 'live') list.sort((x, y) => new Date(x.ends_at) - new Date(y.ends_at));
-  if (sub === 'next') list.sort((x, y) => x.id - y.id);
   const shown = auctionPosFilter === 'ALL' ? list : list.filter((a) => a.player?.position === auctionPosFilter);
 
   app.innerHTML = `
@@ -431,7 +510,7 @@ async function viewAuctions(sub) {
     </div>
     ${shown.length
       ? `<div class="mstrip">${shown.map((a) => maddenCard(a, myIds)).join('')}</div>`
-      : `<p class="empty">${sub === 'live' ? 'No live auctions right now.' : sub === 'next' ? 'Nothing in the queue.' : 'No results yet.'}</p>`}
+      : `<p class="empty">${sub === 'live' ? 'No live auctions right now.' : 'No results yet.'}</p>`}
   `;
 }
 
@@ -1975,6 +2054,8 @@ const actions = {
   },
   recheck: () => start(),
   'pick-team': ({ id }) => renderTeamPicker(id),
+  'rookie-filter': ({ pos: p }) => { rookiePosFilter = p; route(); },
+  'draft-retry': () => route(),
   'pos-filter': ({ pos: p }) => { auctionPosFilter = p; S.live?.(); },
   'mark-read': async () => {
     const { error } = await sb.from('notifications').update({ read_at: new Date().toISOString() }).is('read_at', null);

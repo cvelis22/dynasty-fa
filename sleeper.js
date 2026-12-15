@@ -43,6 +43,59 @@ export function compareSleeper({ teams, contracts, picks, rosters, traded }) {
   return { matched, moved, unrostered, uncontracted, pickDiffs };
 }
 
+// standings and playoff brackets of the season that sets the order for `draftSeason`'s rookie draft (the season before it)
+export async function fetchDraftOrderData(leagueId, draftSeason) {
+  const get = async (id, path) => {
+    const res = await fetch(`${SLEEPER_API}/league/${encodeURIComponent(id)}${path}`, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`Sleeper didn't answer (${res.status}). Try again in a minute.`);
+    return res.json();
+  };
+  let league = await get(leagueId, '');
+  // once the new Sleeper season is connected, the order still comes from the one before it
+  if (Number(league?.season) >= draftSeason && league.previous_league_id) league = await get(league.previous_league_id, '');
+  if (Number(league?.season) !== draftSeason - 1) throw new Error(`Sleeper's ${draftSeason - 1} season isn't connected, so there's no draft order yet.`);
+  const [rosters, winners, losers] = await Promise.all([get(league.league_id, '/rosters'), get(league.league_id, '/winners_bracket'), get(league.league_id, '/losers_bracket')]);
+  return { league, rosters, winners: winners || [], losers: losers || [] };
+}
+
+// Rulebook 3f. Rounds go in reverse standings, playoff teams last in reverse order of finish (no snake).
+// The consolation winner's own 1st moves to 1.01. If they traded it, the highest pick they hold moves up five spots.
+// picks: our draft_picks for that season. Returns [{pick, slot, round, moved}] in draft order.
+export function draftOrder({ league, rosters, winners, losers, teams, picks }) {
+  const pts = (r) => Number(r.settings.fpts || 0) + Number(r.settings.fpts_decimal || 0) / 100;
+  const worstFirst = [...rosters].sort((a, b) => a.settings.wins + (a.settings.ties || 0) / 2 - b.settings.wins - (b.settings.ties || 0) / 2 || pts(a) - pts(b)).map((r) => r.roster_id);
+  const first = winners.filter((m) => m.r === 1).flatMap((m) => [m.t1, m.t2]).filter(Number.isInteger);
+  const inPlayoffs = new Set(first.length ? first : worstFirst.slice(-(league.settings?.playoff_teams || 4)));
+  // finish among playoff teams: 1 = champion. Undecided teams share a middle value and keep their standings order.
+  const finish = Object.fromEntries([...inPlayoffs].map((id) => [id, inPlayoffs.size / 2 + 0.5]));
+  for (const m of [...winners].sort((a, b) => a.r - b.r)) {
+    if (!m.w || !m.l) continue;
+    if (m.p) { finish[m.w] = m.p; finish[m.l] = m.p + 1; } else { finish[m.w] -= 0.1; finish[m.l] += 0.1; }
+  }
+  const order = [...worstFirst.filter((id) => !inPlayoffs.has(id)), ...worstFirst.filter((id) => inPlayoffs.has(id)).sort((a, b) => finish[b] - finish[a])];
+  const final = (b) => b.find((m) => m.p === 1);
+  const consolation = final(losers)?.w || null;
+
+  const teamByRoster = new Map(teams.map((t) => [t.sleeper_roster_id, t]));
+  const rounds = [...new Set(picks.map((k) => k.round))].sort((a, b) => a - b);
+  const list = rounds.flatMap((round) => order.map((id) => picks.find((k) => k.round === round && k.original_team === teamByRoster.get(id)?.pick_code)).filter(Boolean).map((pick) => ({ pick })));
+  const champ = consolation && teamByRoster.get(consolation);
+  if (champ) {
+    const own = list.findIndex((x) => x.pick.round === 1 && x.pick.original_team === champ.pick_code && x.pick.team_id === champ.id);
+    const from = own >= 0 ? own : list.findIndex((x) => x.pick.team_id === champ.id);
+    if (from >= 0) {
+      const [x] = list.splice(from, 1);
+      x.moved = own >= 0 ? 'first' : 'five';
+      list.splice(own >= 0 ? 0 : Math.max(0, from - 5), 0, x);
+    }
+  }
+  const size = order.length;
+  return {
+    slots: list.map((x, i) => ({ ...x, round: Math.floor(i / size) + 1, slot: (i % size) + 1 })),
+    playoffsDone: !!final(winners)?.w, consolationDone: !!consolation, consolationTeamId: champ?.id || null,
+  };
+}
+
 // every completed move this season, oldest first so a player who moves twice is handled in order.
 // Sleeper files moves by week, so every week is checked.
 export async function fetchMoves(leagueId) {
