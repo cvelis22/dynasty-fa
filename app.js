@@ -1,8 +1,9 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { SUPABASE_URL, SUPABASE_KEY, LEAGUE_NAME, MONEY } from './config.js?v=23';
 import { ICONS, SILHOUETTE } from './icons.js?v=28';
-import { fetchSleeper, compareSleeper, fetchMoves, findPickups, readTrade, tradeImpact, releaseCost, fetchDraftOrderData, draftOrder, fetchSeason, seasonStandings } from './sleeper.js?v=27';
+import { fetchSleeper, compareSleeper, fetchMoves, findPickups, readTrade, tradeImpact, releaseCost, fetchDraftOrderData, draftOrder, fetchSeason, seasonStandings } from './sleeper.js?v=30';
 import { ROOKIES } from './rookies.js?v=26';
+import { GOLD_DEFS, TROPHIES, SWETTS_CUP } from './trophies.js?v=30';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const app = document.getElementById('app');
@@ -63,8 +64,8 @@ function heat(total, cap) {
 }
 const yearHead = (y) => `${y}<small>${money(capFor(y))}</small>`;
 const isMinDeal = (years, annual) => Number(years) === 1 && Number(annual) === 1;
-// rulebook 1a: in the NFL for less than two seasons
-const isTaxi = (p) => !!p?.rookie_year && p.rookie_year >= S.settings.season - 1;
+// Cole's rule: in the third NFL season or earlier
+const isTaxi = (p) => !!p?.rookie_year && p.rookie_year >= S.settings.season - 2;
 const splitName = (n) => { const parts = String(n || '').trim().split(/\s+/); const first = parts.shift() || ''; return [first, parts.join(' ')]; };
 const shortName = (n) => { const [first, last] = splitName(n); return last ? `${first[0]}. ${last}` : first; };
 
@@ -1313,6 +1314,8 @@ const AWARDS = [
   ['bench', 'Jamal Crawford Award', 'Best bench/flex option', 'player'],
   ['deal', "Mario's Best Deal in Town Award", 'Best value deal', 'player'],
 ].map(([key, name, sub, kind]) => ({ key, name, sub, kind }));
+// shelves of the trophy case (the Swetts Cup stands on its own above them)
+const SHELVES = [['coach', 'consolation', 'improved'], ['mvp', 'rookie', 'post_mvp', 'bench', 'deal'], ['qb', 'rb', 'wr', 'te', 'k']];
 let trophySeason = null;
 const nameKey = (n) => String(n || '').toLowerCase().replace(/[^a-z]/g, '');
 
@@ -1328,57 +1331,75 @@ async function viewTrophies() {
   if (!season) { app.innerHTML = `${leagueHead('trophies')}<p class="empty">No seasons yet.</p>`; return; }
   const entered = Object.fromEntries(awards.filter((a) => a.season === season).map((a) => [a.award, a]));
   const roster = teams.filter((t) => t.season === season);
-  const draw = (st, err) => {
-    const byRoster = Object.fromEntries(Object.values(S.teams).map((t) => [t.sleeper_roster_id, t.id]));
-    const nameThen = (id) => roster.find((t) => t.team_id === id)?.team_name || teamName(id);
-    // the two bracket winners come from Sleeper unless the commissioner typed something else
+  const byRoster = Object.fromEntries(Object.values(S.teams).map((t) => [t.sleeper_roster_id, t.id]));
+  const photo = (n) => headshot(players.find((p) => nameKey(p.name) === nameKey(n)));
+  // what a team was called that season
+  const nameIn = (y, id) => teams.find((t) => t.season === y && t.team_id === id)?.team_name || teamName(id);
+  const nameThen = (id) => nameIn(season, id);
+  // st: each season's standings from Sleeper, once they load
+  const champion = (y, st) => {
+    const a = awards.find((x) => x.season === y && x.award === 'cup');
+    const id = a?.winner_team_id || byRoster[st[y]?.champion];
+    return { id, name: id ? nameIn(y, id) : a?.winner_player };
+  };
+  const draw = (all, err) => {
+    const st = all[season];
+    // the consolation winner comes from Sleeper unless the commissioner typed something else
     const win = (key) => {
       const a = entered[key];
       if (a?.winner_team_id || a?.winner_player) return a;
-      const auto = key === 'cup' ? st?.champion : key === 'consolation' ? st?.consolation : null;
-      return auto ? { ...a, winner_team_id: byRoster[auto] } : a;
+      return key === 'consolation' && st?.consolation ? { ...a, winner_team_id: byRoster[st.consolation] } : a;
     };
-    const photo = (n) => headshot(players.find((p) => nameKey(p.name) === nameKey(n)));
-    const card = (w) => {
-      const a = win(w.key);
+    const award = (key) => {
+      const w = AWARDS.find((x) => x.key === key);
+      const a = win(key);
       const none = a?.winner_player === 'N/A';
       const who = none ? 'Not awarded' : a?.winner_player || (a?.winner_team_id && nameThen(a.winner_team_id));
-      const pic = a?.winner_player && photo(a.winner_player);
+      const pic = !none && a?.winner_player && photo(a.winner_player);
       const second = [a?.runner_player, a?.runner_team_id && nameThen(a.runner_team_id)].filter((x) => x && x !== 'N/A').join(', ');
       return `
         <div class="award ${who && !none ? 'won' : ''}">
-          <span class="thead awardpic">${pic ? `<img src="${pic}" alt="" loading="lazy" onerror="this.remove()">` : ICONS.trophy}</span>
-          <div><span class="awname">${esc(w.name)}${w.sub ? ` <small>${esc(w.sub)}</small>` : ''}</span>
-            <b>${esc(who || 'To be decided')}</b>
-            ${a?.winner_player && !none && a.winner_team_id ? `<small>${esc(nameThen(a.winner_team_id))}</small>` : ''}
-            ${second ? `<small class="second">Runner-up: ${esc(second)}</small>` : ''}</div>
+          <div class="niche ${pic ? 'pic' : ''}">${TROPHIES[key]}${pic ? `<span class="thead"><img src="${pic}" alt="" loading="lazy" onerror="this.parentNode.remove()"></span>` : ''}</div>
+          <span class="awname">${esc(w.name)}</span>${w.sub ? `<small>${esc(w.sub)}</small>` : ''}
+          <b>${esc(who || 'To be decided')}</b>
+          ${a?.winner_player && !none && a.winner_team_id ? `<small>${esc(nameThen(a.winner_team_id))}</small>` : ''}
+          ${second ? `<small class="second">Runner-up: ${esc(second)}</small>` : ''}
         </div>`;
     };
-    const champ = win('cup');
-    const champName = champ?.winner_team_id ? nameThen(champ.winner_team_id) : champ?.winner_player;
+    const champ = champion(season, all);
+    const standRow = (x, i) => {
+      const id = byRoster[x.roster_id];
+      const t = roster.find((y) => y.team_id === id);
+      return `<tr class="${id === myTeamId() ? 'me' : ''}"><td><div class="steam"><span class="place p${i + 1}">${i + 1}</span><span><b>${esc(nameThen(id))}</b>${t?.mvp ? `<small>MVP ${esc(t.mvp)}</small>` : ''}</span></div></td>
+        <td>${x.w}-${x.l}${x.t ? `-${x.t}` : ''}</td><td>${num(x.pf, 0)}</td><td>${num(x.pa, 0)}</td><td class="cmax">${money(t?.spent)}</td></tr>`;
+    };
+    const GROUPS = [['playoff', 'Playoffs'], ['consolation', 'Consolation bracket'], ['out', 'Missed both']];
     app.innerHTML = `
-      ${leagueHead('trophies')}
+      ${leagueHead('trophies')}${GOLD_DEFS}
       ${seasons.length > 1 ? `<div class="subtabs">${seasons.map((y) => `<button type="button" class="mfilter ${y === season ? 'on' : ''}" data-action="trophy-season" data-season="${y}">${y}</button>`).join('')}</div>` : ''}
-      <div class="cup ${champName ? 'won' : ''}">${ICONS.trophy}<span>${season} SWETTS CUP</span><b>${esc(champName || 'To be decided')}</b></div>
-      <div class="card">
-        <h3>${st?.done ? 'Final standings' : 'Standings so far'} <span class="count">${season}</span></h3>
-        ${st ? `<table class="captable standings">
-          <thead><tr><th>Team</th><th>W-L</th><th>PF</th><th>PA</th><th>Spent</th></tr></thead>
-          <tbody>${st.rows.map((x, i) => {
-            const id = byRoster[x.roster_id];
-            const t = roster.find((y) => y.team_id === id);
-            return `<tr class="${id === myTeamId() ? 'me' : ''}"><td><span class="place">${i + 1}</span><span><b>${esc(nameThen(id))}</b>${t?.mvp ? `<small>MVP: ${esc(t.mvp)}</small>` : ''}</span></td>
-              <td>${x.w}-${x.l}${x.t ? `-${x.t}` : ''}</td><td>${num(x.pf, 1)}</td><td>${num(x.pa, 1)}</td><td>${money(t?.spent)}</td></tr>`;
-          }).join('')}</tbody></table>` : `<p class="muted">${err ? `Couldn't load the standings. ${esc(err)}` : 'Loading from Sleeper…'}</p>`}
+      <div class="cup ${champ.name ? 'won' : ''}">
+        <div class="cupart">${SWETTS_CUP}</div>
+        <div class="cuptext"><span>${season} SWETTS CUP</span><b>${esc(champ.name || 'To be decided')}</b>
+          ${champ.name ? '<i>LEAGUE CHAMPION</i>' : st ? `<i>STILL ALIVE</i><div class="alive">${st.alive.map((r) => `<em>${esc(nameThen(byRoster[r]))}</em>`).join('')}</div>` : ''}</div>
       </div>
-      <div class="dtoolbar"><h2 class="awhead">Awards</h2>${S.me.is_commissioner ? '<a class="accent small" href="#/settings/awards">Enter winners →</a>' : ''}</div>
-      <div class="awards">${AWARDS.map(card).join('')}</div>`;
+      <div class="dtoolbar"><h2 class="awhead">Trophy case</h2>${S.me.is_commissioner ? '<a class="accent small" href="#/settings/awards">Enter winners →</a>' : ''}</div>
+      <div class="tcase">${SHELVES.map((keys) => `<div class="shelf">${keys.map(award).join('')}</div>`).join('')}</div>
+      <h2 class="awhead">${st?.done ? 'Final standings' : 'Standings'}</h2>
+      ${st ? `<table class="capboard standings">
+        <thead><tr><th>Team</th><th>W-L</th><th>PF</th><th>PA</th><th>Spent</th></tr></thead>
+        ${GROUPS.map(([g, label]) => { const list = st.rows.map((x, i) => [x, i]).filter(([x]) => x.group === g); return list.length ? `<tbody class="g-${g}"><tr class="grp"><th colspan="5">${label}</th></tr>${list.map(([x, i]) => standRow(x, i)).join('')}</tbody>` : ''; }).join('')}
+      </table>` : `<p class="muted">${err ? `Couldn't load the standings. ${esc(err)}` : 'Loading from Sleeper…'}</p>`}
+      <h2 class="awhead">Champions</h2>
+      <div class="wall">${[...seasons].reverse().map((y) => {
+        const c = champion(y, all);
+        const r = all[y]?.rows.find((x) => byRoster[x.roster_id] === c.id);
+        return `<div class="banner ${c.name ? 'won' : ''}"><span>${y}</span>${ICONS.trophy}<b>${esc(c.name || 'To be decided')}</b>${c.name && r ? `<small>${r.w}-${r.l}${r.t ? `-${r.t}` : ''}</small>` : ''}</div>`;
+      }).join('')}</div>`;
   };
-  draw(null);
-  try {
-    const data = await fetchSeason(S.settings.sleeper_league_id, season);
-    if (!left()) draw(seasonStandings(data));
-  } catch (e) { if (!left()) draw(null, errMsg(e)); }
+  draw({});
+  let err = null;
+  const loaded = await Promise.all(seasons.map((y) => fetchSeason(S.settings.sleeper_league_id, y).then((data) => [y, seasonStandings(data)]).catch((e) => { if (y === season) err = errMsg(e); return null; })));
+  if (!left()) draw(Object.fromEntries(loaded.filter(Boolean)), err);
 }
 
 const LEAGUE_VIEWS = { block: viewBlock, salary: viewSalaries, trophies: viewTrophies };
