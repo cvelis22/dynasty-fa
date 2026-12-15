@@ -50,6 +50,18 @@ const range = (a, b) => Array.from({ length: Math.max(0, b - a + 1) }, (_, i) =>
 const toLocalInput = (d) => { const t = new Date(d); return new Date(t - t.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
 const errMsg = (e) => e?.message || String(e);
 const myTeamId = () => S.me?.team_id;
+// the cap goes up $5 a season
+const capFor = (y) => Number(S.settings.salary_cap) + 5 * (y - S.settings.season);
+// how full a cap is, as a color: dark teal (empty), green, yellow, orange, pink-red (at the cap or over it)
+const HEAT = [[0, [10, 62, 72]], [0.5, [0, 160, 146]], [0.7, [0, 206, 184]], [0.85, [255, 214, 10]], [0.95, [255, 138, 61]], [1, [255, 42, 77]]];
+function heat(total, cap) {
+  const x = Math.min(1, Math.max(0, total / cap));
+  const i = Math.max(1, HEAT.findIndex(([at]) => x <= at));
+  const [[a, from], [b, to]] = [HEAT[i - 1], HEAT[i]];
+  const rgb = from.map((v, k) => Math.round(v + ((to[k] - v) * (x - a)) / (b - a)));
+  return `background:rgb(${rgb});color:${x < 0.5 || x >= 1 ? '#fff' : '#05091d'}`;
+}
+const yearHead = (y) => `${y}<small>${money(capFor(y))}</small>`;
 const isMinDeal = (years, annual) => Number(years) === 1 && Number(annual) === 1;
 // rulebook 1a: in the NFL for less than two seasons
 const isTaxi = (p) => !!p?.rookie_year && p.rookie_year >= S.settings.season - 1;
@@ -429,7 +441,7 @@ async function viewDraft(sub) {
   if (!left()) document.getElementById('dbody').innerHTML = html;
 }
 
-function draftOrderHtml({ slots, playoffsDone, consolationDone, consolationTeamId }, season) {
+function draftOrderHtml({ slots, playoffsDone, consolationDone }, season) {
   if (!slots.length) return `<p class="empty">No ${season} picks to show.</p>`;
   const byCode = Object.fromEntries(Object.values(S.teams).map((t) => [t.pick_code, t]));
   const done = playoffsDone && consolationDone;
@@ -449,15 +461,12 @@ function draftOrderHtml({ slots, playoffsDone, consolationDone, consolationTeamI
   };
   const rounds = [...new Set(slots.map((x) => x.round))];
   return `
-    <div class="callout small">${done
-      ? `Final order for ${season}. ${esc(teamName(consolationTeamId))} won the consolation bracket.`
-      : `<b>Presumed order.</b> Based on the standings so far. It updates as the playoffs finish, and the consolation bracket winner can still move up.`}</div>
     ${rounds.map((r) => {
       const list = slots.filter((x) => x.round === r);
       const k = slots.find((x) => x.pick.round === r)?.pick;
       return `
     <div class="card dround">
-      <h3>Round ${r} ${k ? `<span class="count">${dealText(k.annual_amount, k.years)}</span>` : ''}</h3>
+      <h3>Round ${r} <span class="count">${done ? 'Final' : 'Presumed'}</span> ${k ? `<span class="count">${dealText(k.annual_amount, k.years)}</span>` : ''}</h3>
       <div class="drow dhead"><span>PICK</span><span>ORIGINAL TEAM</span><span></span><span>OWNED BY</span></div>
       ${list.map(row).join('')}
     </div>`;
@@ -466,7 +475,7 @@ function draftOrderHtml({ slots, playoffsDone, consolationDone, consolationTeamI
 
 const collegeShot = (id) => `https://a.espncdn.com/combiner/i?img=/i/headshots/college-football/players/full/${encodeURIComponent(id)}.png&w=200&h=146`;
 function rookieRankingsHtml() {
-  const { players, sources, updated, season, depth } = ROOKIES;
+  const { players, sources, season } = ROOKIES;
   const list = players.map((p, i) => ({ ...p, rank: i + 1 })).filter((p) => rookiePosFilter === 'ALL' || p.pos === rookiePosFilter);
   return `
     <div class="mfilters">
@@ -487,8 +496,7 @@ function rookieRankingsHtml() {
       </div>
     </div>
     <div class="card small">
-      <h3>How this is made</h3>
-      <p class="muted">The average rank across ${sources.length} sites, updated ${esc(updated)}. If a site leaves a player out of its top ${depth}, that counts as ${depth + 1}. Range is the best and worst rank among the sites that list the player. Some of these players could still return to school.</p>
+      <h3>Sources</h3>
       ${sources.map((x) => `<p class="rsource"><a class="accent" href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name)}</a> <span class="muted">${esc(x.date)}</span></p>`).join('')}
     </div>`;
 }
@@ -977,12 +985,12 @@ function salaryHtml(contracts, picks, capYears) {
   return `
     <div class="card">
       <h3>Cap by season</h3>
-      <table class="captable">
-        <tr><th></th>${heads}</tr>
+      <table class="captable capyears">
+        <tr><th></th>${seasons.map((y) => `<th>${yearHead(y)}</th>`).join('')}</tr>
         ${line('Salaries + picks', (y) => money(y.salaries))}
         ${line('Received cap', (y) => (Number(y.received) ? money(-y.received) : '—'))}
         ${line('Dead cap', (y) => (Number(y.dead) ? money(y.dead) : '—'))}
-        <tr class="tot"><td>Cap number</td>${capYears.map((y) => `<td>${money(y.total)}</td>`).join('')}</tr>
+        <tr class="tot"><td>Cap number</td>${capYears.map((y) => `<td><span class="heat" style="${heat(y.total, capFor(y.season))}">${money(y.total)}</span></td>`).join('')}</tr>
       </table>
     </div>
     ${block('Contracts', rows.filter((r) => r.c))}
@@ -1127,8 +1135,7 @@ async function viewBlock() {
         ${n && (n.positions.length || n.note) ? `<p class="bneeds"><span>LOOKING FOR</span>${n.positions.map(needChip).join('')}${n.note ? ` <em>${esc(n.note)}</em>` : ''}</p>` : ''}
         ${list.map(item).join('')}
       </div>`).join('')}</div>
-    ${teams.length ? '' : `<p class="empty">${blockFilter === 'ALL' ? 'Nothing on the trade block yet.' : `No ${blockFilter === 'PICKS' ? 'draft picks' : `${blockFilter}s`} on the block right now.`}</p>`}
-    <p class="muted small bfoot">Only the two teams involved see who's interested. Make your trades in Sleeper like always. Players and picks come off the block when they're traded or released.</p>`;
+    ${teams.length ? '' : `<p class="empty">${blockFilter === 'ALL' ? 'Nothing on the trade block yet.' : `No ${blockFilter === 'PICKS' ? 'draft picks' : `${blockFilter}s`} on the block right now.`}</p>`}`;
 
   const add = document.getElementById('blockAdd');
   if (add) {
@@ -1197,7 +1204,6 @@ const blockOfferHtml = (b, name, offer, contracts, picks) => `
       ${assetGrid(contracts, picks, (n, id) => !!offer && (n === 'c' ? offer.contract_ids : offer.pick_ids).includes(id))}
       <label>Note (optional)<input name="note" maxlength="140" value="${esc(offer?.note || '')}" placeholder="Plus $5 cash for 2027" autocomplete="off"></label>
       <div class="btnrow"><button class="primary">${offer ? 'Update offer' : 'Send offer'}</button>${offer ? `<button type="button" class="danger" data-action="block-reply-remove" data-id="${b.id}" data-team="${offer.team_id}">Withdraw</button>` : ''}</div>
-      <p class="muted small">${esc(teamName(b.team_id))} gets one phone alert. Nobody else sees your offer.</p>
     </form>`;
 
 function blockAddHtml(block, contracts, picks) {
@@ -1208,7 +1214,6 @@ function blockAddHtml(block, contracts, picks) {
       ${assetGrid(contracts.filter((c) => !on.has(`c${c.id}`)), picks.filter((k) => !on.has(`k${k.id}`)))}
       <label>Note (optional)<input name="note" maxlength="140" placeholder="Looking for a young RB" autocomplete="off"></label>
       <button class="primary wide" disabled>Pick who to post</button>
-      <p class="muted small">Every other owner gets one phone alert for this post.</p>
     </form>`;
 }
 
@@ -1218,76 +1223,76 @@ const blockNeedsHtml = (n) => `
       <div class="bneedopts">${NEED_OPTIONS.map((p) => `<label class="check"><input type="checkbox" name="p" value="${p}" ${n?.positions.includes(p) ? 'checked' : ''}>${needChip(p)}</label>`).join('')}</div>
       <label>Note (optional)<input name="note" maxlength="140" value="${esc(n?.note || '')}" placeholder="Win-now pieces only" autocomplete="off"></label>
       <button class="primary wide">Save</button>
-      <p class="muted small">Shows next to your team on the block. No alert is sent.</p>
     </form>`;
 
 // ---------- League: Salary Tables ----------
-const salSort = { teams: ['order', 1], players: ['salary', -1] }; // column, direction
+let teamSort = ['order', 1]; // column, direction
+let salOrder = 'salary';
 let salPos = 'ALL';
 let salTeam = '';
-const bySort = ([key, dir]) => (a, b) => (typeof a[key] === 'string' ? a[key].localeCompare(b[key]) : a[key] - b[key]) * dir || a.order - b.order;
-const sortHead = (table, key, label) => {
-  const [k, dir] = salSort[table];
-  return `<th ${k === key ? `aria-sort="${dir > 0 ? 'ascending' : 'descending'}"` : ''}><button type="button" data-action="sal-sort" data-table="${table}" data-key="${key}">${label}${k === key ? (dir > 0 ? ' ▲' : ' ▼') : ''}</button></th>`;
-};
+const SAL_ORDERS = { salary: 'Highest salary', years: 'Most years left', name: 'Name' };
 
 async function viewSalaries(sub) {
   const left = leftScreen();
   await Promise.all([loadLeague(), loadSettings()]);
   const players = sub === 'players';
   const data = players
-    ? await q(sb.from('contracts').select('*,player:players(name,position,nfl_team,age,sleeper_id)'))
+    ? await q(sb.from('contracts').select('*,player:players(name,position,nfl_team,age,sleeper_id,rookie_year)'))
     : await q(sb.from('team_cap_years').select('*').order('season'));
   if (left()) return;
   app.innerHTML = `
     ${leagueHead('salary')}
     <div class="seg full"><a href="#/league/salary" class="${players ? '' : 'on'}">Teams</a><a href="#/league/salary/players" class="${players ? 'on' : ''}">Players</a></div>
     ${players ? salPlayersHtml(data) : salTeamsHtml(data)}`;
-  const pick = document.getElementById('salTeam');
-  if (pick) pick.onchange = () => { salTeam = pick.value; viewSalaries(sub); };
+  if (!players) return;
+  document.getElementById('salTeam').onchange = (e) => { salTeam = e.target.value; viewSalaries(sub); };
+  document.getElementById('salOrder').onchange = (e) => { salOrder = e.target.value; viewSalaries(sub); };
 }
 
 function salTeamsHtml(capYears) {
+  const { season } = S.settings;
   const seasons = [...new Set(capYears.map((y) => y.season))].sort();
-  const cap = Number(S.settings.salary_cap);
   const rows = Object.values(S.teams).map((t) => {
     const c = S.caps[t.id] || {};
-    return { id: t.id, name: t.name, order: t.sort_order, rostered: filled(S.caps[t.id]), min: c.min_deals ?? 0, max: Number(c.max_offer ?? 0),
+    return { id: t.id, name: t.name, order: t.sort_order, roster: filled(S.caps[t.id]), size: c.roster_size, min: c.min_deals ?? 0, max: Number(c.max_offer ?? 0),
       ...Object.fromEntries(seasons.map((y) => [`y${y}`, Number(capYears.find((x) => x.team_id === t.id && x.season === y)?.total ?? 0)])) };
   });
-  const sum = (k) => rows.reduce((a, r) => a + r[k], 0);
+  const [key, dir] = teamSort;
+  rows.sort((a, b) => (key === 'name' ? a.name.localeCompare(b.name) : a[key] - b[key]) * dir || a.order - b.order);
+  const head = (k, label, cls = '') => `<th class="${cls}" ${k === key ? `aria-sort="${dir > 0 ? 'ascending' : 'descending'}"` : ''}><button type="button" data-action="sal-sort" data-key="${k}">${label}</button></th>`;
   return `
-    <div class="card">
-      <h3>Team salaries <span class="count">Cap ${money(cap)}</span></h3>
-      <div class="scrollx"><table class="captable sorttable teamsal">
-        <thead><tr>${sortHead('teams', 'name', 'Team')}${sortHead('teams', 'max', 'Max offer')}${seasons.map((y) => sortHead('teams', `y${y}`, y)).join('')}${sortHead('teams', 'rostered', 'Roster')}${sortHead('teams', 'min', 'Min')}</tr></thead>
-        <tbody>${rows.sort(bySort(salSort.teams)).map((r) => `
-          <tr class="${r.id === myTeamId() ? 'me' : ''}"><td><a href="${r.id === myTeamId() ? '#/org/salary' : `#/league/${r.id}/salary`}">${esc(r.name)}</a></td>
-            <td class="${r.max < 0 ? 'neg' : 'pos-n'}">${money(r.max)}</td>${seasons.map((y) => `<td>${money(r[`y${y}`])}</td>`).join('')}<td>${r.rostered}</td><td>${r.min}</td></tr>`).join('')}
-          <tr class="tot"><td>League</td><td>—</td>${seasons.map((y) => `<td>${money(sum(`y${y}`))}</td>`).join('')}<td>${sum('rostered')}</td><td>${sum('min')}</td></tr></tbody>
-      </table></div>
-      <p class="muted small">Each year is the team's cap number: salaries and picks, plus dead cap, minus received cap. Min is how many ${MONEY}1/1yr players a team has; those don't count against the cap. Tap a column to sort.</p>
-    </div>`;
+    <div class="scrollx"><table class="capboard">
+      <thead><tr>${head('name', 'Team')}${head('roster', 'Roster')}${head('min', 'Min<br>players')}${head('max', 'Max<br>offer')}${seasons.map((y) => head(`y${y}`, yearHead(y), 'yr')).join('')}</tr></thead>
+      <tbody>${rows.map((r) => `
+        <tr class="${r.id === myTeamId() ? 'me' : ''}">
+          <td><a href="${r.id === myTeamId() ? '#/org/salary' : `#/league/${r.id}/salary`}">${esc(r.name)}</a></td>
+          <td>${r.roster}<small>/${r.size ?? '—'}</small></td><td>${r.min}</td><td class="${r.max < 0 ? 'neg' : 'cmax'}">${money(r.max)}</td>
+          ${seasons.map((y) => `<td class="yr"><span class="heat" style="${heat(r[`y${y}`] - (y === season ? r.min : 0), capFor(y))}">${money(r[`y${y}`])}</span></td>`).join('')}
+        </tr>`).join('')}</tbody>
+    </table></div>`;
 }
 
 function salPlayersHtml(contracts) {
-  const season = S.settings.season;
-  const rows = contracts.filter((c) => dealEnd(c) >= season).map((c) => ({ c, name: c.player.name, order: posRank(c.player.position), salary: Number(c.annual_amount), thru: dealEnd(c) }))
-    .filter((r) => (salPos === 'ALL' || r.c.player.position === salPos) && (!salTeam || String(r.c.team_id) === salTeam))
-    .sort((a, b) => bySort(salSort.players)(a, b) || a.name.localeCompare(b.name));
+  const { season } = S.settings;
+  const seasons = range(season, season + 4);
+  const bySalary = (a, b) => b.annual_amount - a.annual_amount || dealEnd(b) - dealEnd(a) || a.player.name.localeCompare(b.player.name);
+  const order = { salary: bySalary, years: (a, b) => dealEnd(b) - dealEnd(a) || bySalary(a, b), name: (a, b) => a.player.name.localeCompare(b.player.name) }[salOrder];
+  const rows = contracts.filter((c) => dealEnd(c) >= season && (salPos === 'ALL' || c.player.position === salPos) && (!salTeam || String(c.team_id) === salTeam)).sort(order);
+  const head = `<div class="salhead"><div class="tinfo"><span>Player</span><span>Team</span></div><div class="tyears hdr">${seasons.map((y) => `<span>${y}</span>`).join('')}</div></div>`;
   return `
     ${posFilters(['ALL', ...POS_ORDER], salPos, 'sal-pos')}
-    <select id="salTeam" class="salteam" aria-label="Team"><option value="">All teams</option>${Object.values(S.teams).sort((a, b) => a.sort_order - b.sort_order).map((t) => `<option value="${t.id}" ${String(t.id) === salTeam ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
-    <div class="card">
-      <h3>Player salaries <span class="count">${rows.length}</span></h3>
-      ${rows.length ? `<table class="captable sorttable playersal">
-        <thead><tr>${sortHead('players', 'name', 'Player')}<th class="wideonly">Team</th>${sortHead('players', 'salary', 'Salary')}${sortHead('players', 'thru', 'Through')}</tr></thead>
-        <tbody>${rows.map(({ c, thru }) => `
-          <tr class="${c.team_id === myTeamId() ? 'me' : ''}"><td><b>${esc(c.player.name)}</b><small>${pos(c.player.position)} ${esc(c.player.nfl_team || 'FA')}<span class="phoneonly"> · ${esc(teamName(c.team_id))}</span></small></td>
-            <td class="wideonly">${esc(teamName(c.team_id))}</td><td><b>${money(c.annual_amount)}</b></td><td>${thru}<small>${yrs(thru - Math.max(season, c.start_year) + 1)}</small></td></tr>`).join('')}</tbody>
-        <tfoot><tr class="tot"><td>Total</td><td class="wideonly"></td><td>${money(rows.reduce((a, r) => a + r.salary, 0))}</td><td></td></tr></tfoot>
-      </table>` : '<p class="empty">No players match.</p>'}
-    </div>`;
+    <div class="row2 salpick">
+      <select id="salTeam" aria-label="Team"><option value="">All teams</option>${Object.values(S.teams).sort((a, b) => a.sort_order - b.sort_order).map((t) => `<option value="${t.id}" ${String(t.id) === salTeam ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
+      <select id="salOrder" aria-label="Sort by">${Object.entries(SAL_ORDERS).map(([k, label]) => `<option value="${k}" ${k === salOrder ? 'selected' : ''}>${label}</option>`).join('')}</select>
+    </div>
+    ${rows.length ? `<div class="salgrid">${head}${rows.map((c) => `
+      <div class="tcard ${c.team_id === myTeamId() ? 'me' : ''}">
+        <div class="ttop dtile dpos-${esc(c.player.position)}">
+          <span class="thead">${headshot(c.player) ? `<img src="${headshot(c.player)}" alt="" loading="lazy" onerror="this.remove()">` : ''}</span>
+          <div class="tinfo"><span class="dname">${esc(c.player.name)}</span><span class="dtag">${esc(teamName(c.team_id))}${isTaxi(c.player) ? '<i class="dtaxi">TAXI</i>' : ''}</span></div>
+        </div>
+        <div class="tyears">${seasons.map((y) => { const cell = yearCell({ c }, y); return `<span class="${cell.cls}">${cell.text}</span>`; }).join('')}</div>
+      </div>`).join('')}</div>` : '<p class="empty">No players match.</p>'}`;
 }
 
 // ---------- League: Trophy Room ----------
@@ -1393,13 +1398,12 @@ async function cAwards(body) {
   const text = (name, val, label) => `<input name="${name}" list="awardPlayers" maxlength="80" value="${esc(val || '')}" placeholder="${label}" aria-label="${label}" autocomplete="off">`;
   const side = (w, who, label) => {
     const a = have[w.key] || {};
-    return `<div class="awside"><span class="muted small">${label}</span>${w.kind === 'player' ? text(`${w.key}.${who}_player`, a[`${who}_player`], 'Player') : ''}${teamSel(`${w.key}.${who}_team_id`, a[`${who}_team_id`], `${label} team`, w.kind === 'team' ? a[`${who}_player`] === 'N/A' : null)}</div>`;
+    return `<div class="awside"><span class="muted small">${label}</span>${w.kind === 'player' ? text(`${w.key}.${who}_player`, a[`${who}_player`], who === 'winner' ? 'Player or N/A' : 'Player') : ''}${teamSel(`${w.key}.${who}_team_id`, a[`${who}_team_id`], `${label} team`, w.kind === 'team' ? a[`${who}_player`] === 'N/A' : null)}</div>`;
   };
   body.innerHTML = `
     ${seasons.length > 1 ? `<div class="subtabs">${seasons.map((y) => `<button type="button" class="mfilter ${y === season ? 'on' : ''}" data-action="award-season" data-season="${y}">${y}</button>`).join('')}</div>` : ''}
     <form id="awardForm">
       <datalist id="awardPlayers">${players.map((p) => `<option value="${esc(p.name)}">`).join('')}</datalist>
-      <p class="muted small">These show in League → Trophies as soon as you save. The Swetts Cup and consolation winners fill in from Sleeper by themselves; enter one here only to change it. If nobody gets an award, choose Not awarded, or type N/A for a player award.</p>
       ${AWARDS.map((w) => `
       <div class="card awedit"><h3>${esc(w.name)} ${w.sub ? `<span class="count">${esc(w.sub)}</span>` : ''}</h3>
         <div class="row2">${side(w, 'winner', 'Winner')}${side(w, 'runner', 'Runner-up')}</div></div>`).join('')}
@@ -1547,7 +1551,7 @@ function pushCardHtml(state, isIOS, standalone) {
     install: '<p class="muted small">Add this app to your home screen first (steps below), then open it from there to turn on notifications.</p>',
     unsupported: '<p class="muted small">This browser can\'t get notifications. Open the app from your home screen instead.</p>',
     denied: `<p class="muted small">Notifications are blocked for this app. ${isIOS ? 'Turn them on in your iPhone\'s <b>Settings → Notifications</b>, under this app.' : 'Allow them in your browser\'s site settings for this page.'}</p>`,
-    off: '<p class="muted small">Get an alert when you\'re outbid, an auction is ending, or you win.</p><button class="primary big" type="button" data-action="push-on">Turn on notifications</button>',
+    off: '<button class="primary big" type="button" data-action="push-on">Turn on notifications</button>',
     on: '<p class="small"><span class="pushdot"></span>On for this phone</p><div class="btnrow"><button class="ghost" type="button" data-action="push-test">Send a test</button><button class="ghost" type="button" data-action="push-off">Turn off</button></div>',
   }[state];
   return `<div class="card" id="pushCard"><h3>Notifications</h3>${body}</div>`;
@@ -2045,7 +2049,7 @@ async function cTrades(body) {
         ${dropped.map(({ c, drop }) => `
           <div class="tradebox">
             <p class="small"><b>${esc(teamName(c.team_id))}</b> dropped ${esc(c.player.name)} <span class="muted">${contractText(c)}, ${costText(c)}</span></p>
-            <p class="muted small">${drop ? (clearsAt(drop) > nowMs() ? `On waivers until ${when(clearsAt(drop))}. Until then a claim takes over the contract.` : `Cleared waivers ${when(clearsAt(drop))}.`) : 'Not on any Sleeper roster.'}</p>
+            <p class="muted small">${drop ? (clearsAt(drop) > nowMs() ? `On waivers until ${when(clearsAt(drop))}.` : `Cleared waivers ${when(clearsAt(drop))}.`) : 'Not on any Sleeper roster.'}</p>
             <div class="btnrow"><button class="${drop && clearsAt(drop) > nowMs() ? 'ghost' : 'primary'}" type="button" data-action="release" data-id="${c.id}">Release</button></div>
           </div>`).join('')}
         ${dropped.filter((x) => isFree(x.c)).length > 1 ? `<button class="ghost" type="button" data-action="release-free">Release all ${dropped.filter((x) => isFree(x.c)).length} minimum deals</button>` : ''}
@@ -2053,7 +2057,6 @@ async function cTrades(body) {
       <div class="card">
         <h3>Pickups <span class="count">${pickups.length}</span></h3>
         ${pickups.length ? '' : '<p class="muted small">No pickups waiting.</p>'}
-        ${inSeason ? '' : `<p class="muted small">Sleeper is still on an earlier season, so new $1/1yr pickups aren't added to ${s.season}. Pickups of players under contract still show here.</p>`}
         ${pickups.map((x, n) => (x.hasDeal ? dealPickup(x, n) : '')).join('')}
         ${plain.length ? `<div class="tradebox">${plain.map((x) => `<p class="small"><b>${esc(teamName(x.team_id))}</b> picked up ${pickupName(x)} <span class="muted">$1/1yr</span></p>`).join('')}
           <button class="primary" type="button" data-action="pickup-all">Add ${plain.length === 1 ? 'this $1/1yr deal' : `all ${plain.length} at $1/1yr`}</button></div>` : ''}
@@ -2069,7 +2072,7 @@ async function cTrades(body) {
             <div class="top"><span class="muted small">${{ trade: 'Trade', release: 'Release', pickup: 'Pickup' }[h.kind]} · ${when(h.happened_at)}</span><button class="ghost tiny" type="button" data-action="tx-undo" data-id="${h.id}">Undo</button></div>
             ${h.details.length ? h.details.map((d) => `<p class="small">${logText(d)}</p>`).join('') : `<p class="small">${h.kind === 'trade' ? 'Sleeper trade marked as already handled.' : 'Player cleared waivers before this pickup.'}</p>`}
             ${h.note ? `<p class="muted small">${esc(h.note)}</p>` : ''}
-          </div>`).join('') : '<p class="muted small">Trades, releases and pickups will show up here.</p>'}
+          </div>`).join('') : '<p class="muted small">Nothing yet.</p>'}
       </div>`;
   };
 
@@ -2125,7 +2128,6 @@ async function cTrades(body) {
             ${t.done.length ? `<p class="muted small">Already with the new team here: ${t.done.map(itemText).join(', ')}</p>` : ''}
             ${t.unknown.length ? `<p class="muted small">Nothing to move here: ${t.unknown.map(unknownText).join(', ')}</p>` : ''}`}
           <h3>Cash considerations</h3>
-          <p class="muted small">Cash is dead cap for the team sending it and extra room for the team getting it.</p>
           ${pairs.map(([a, b]) => `
             <p class="small cashhead">${esc(teamName(a))} sends ${esc(teamName(b))}</p>
             <div class="cashrow">${seasons.map((y) => `<label>${y}<input type="number" inputmode="numeric" min="0" step="1" placeholder="0" data-cash data-season="${y}" data-from="${a}" data-to="${b}"></label>`).join('')}</div>`).join('')}
@@ -2171,7 +2173,6 @@ async function cTrades(body) {
       body.innerHTML = `
         <div class="card">
           <div class="top"><h3>Release a player</h3><button class="ghost tiny" type="button" data-action="trade-back">Back</button></div>
-          <p class="muted small">$1/1yr deals are free to release. Anything else leaves 75% of the salary, to the nearest dollar, as dead cap each season left.</p>
           <label>Team<select id="relTeam">${teamOptions(team)}</select></label>
           <div class="sresults">${live.filter((c) => c.team_id === team).sort((a, b) => b.annual_amount - a.annual_amount).map((c) => {
             const left = c.start_year + c.years - Math.max(c.start_year, s.season);
@@ -2251,10 +2252,9 @@ async function cTrades(body) {
 // Sleeper vs. our contracts. Looks only: nothing here changes a contract, and Sleeper can't be written to.
 async function cSleeper(body) {
   let busy = false;
-  const section = (title, hint, items) => `
+  const section = (title, items) => `
     <div class="card">
       <h3>${title} <span class="count">${items.length}</span></h3>
-      <p class="muted small">${hint}</p>
       ${items.length ? `<div class="sresults">${items.join('')}</div>` : ''}
     </div>`;
   const row = (p, sub, btn = '') => `
@@ -2292,12 +2292,11 @@ async function cSleeper(body) {
         <div class="card">
           <div class="top"><h3>${esc(sl.league.name)}</h3><button class="ghost tiny" type="button" data-action="sleeper-refresh">Refresh</button></div>
           <p class="small">${r.matched.length} of ${r.matched.length + r.moved.length + r.unrostered.length} contracts (${s.season}) match the ${esc(sl.league.season)} Sleeper rosters.</p>
-          <p class="muted small">Checked ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. Updates every minute while this is open. Nothing here changes a contract.</p>
         </div>
-        ${section('On a different team', 'Sleeper has these players on another team than their contract. Record the move in the Moves tab.', r.moved.map((m) => row(m.contract.player, `${deals(m.contract)}<br>Sleeper: ${esc(teamName(m.sleeperTeamId))}`)))}
-        ${section('Under contract, not on a Sleeper roster', 'No Sleeper team has these players. If one was dropped, release the contract here.', r.unrostered.map((c) => row(c.player, deals(c), `<button class="ghost tiny" type="button" data-action="release" data-id="${c.id}">Release</button>`)))}
-        ${section('Draft picks that disagree', 'Sleeper shows a different owner.', r.pickDiffs.map((d) => `<div class="sresult"><span class="sname"><b>${esc(pickName(d.pick))}</b></span><span class="ssub">${esc(teamName(d.pick.team_id))}<br>Sleeper: ${esc(teamName(d.sleeperTeamId))}</span></div>`))}
-        ${section(`No ${s.season} contract`, `On a Sleeper roster now, with no deal here for ${s.season}.`, r.uncontracted.sort(byTeam).map((u) => row(known[u.sleeper_id] || { name: `Sleeper player ${u.sleeper_id}`, sleeper_id: u.sleeper_id }, esc(teamName(u.team_id)))))}`;
+        ${section('On a different team', r.moved.map((m) => row(m.contract.player, `${deals(m.contract)}<br>Sleeper: ${esc(teamName(m.sleeperTeamId))}`)))}
+        ${section('Under contract, not on a Sleeper roster', r.unrostered.map((c) => row(c.player, deals(c), `<button class="ghost tiny" type="button" data-action="release" data-id="${c.id}">Release</button>`)))}
+        ${section('Draft picks that disagree', r.pickDiffs.map((d) => `<div class="sresult"><span class="sname"><b>${esc(pickName(d.pick))}</b></span><span class="ssub">${esc(teamName(d.pick.team_id))}<br>Sleeper: ${esc(teamName(d.sleeperTeamId))}</span></div>`))}
+        ${section(`No ${s.season} contract`, r.uncontracted.sort(byTeam).map((u) => row(known[u.sleeper_id] || { name: `Sleeper player ${u.sleeper_id}`, sleeper_id: u.sleeper_id }, esc(teamName(u.team_id)))))}`;
     } catch (e) {
       // keep the last good result on screen if a later refresh fails
       if (document.body.contains(body)) {
@@ -2462,10 +2461,9 @@ const actions = {
     viewBlock();
   },
   'sal-pos': ({ pos: p }) => { salPos = p; viewSalaries('players'); },
-  'sal-sort': ({ table, key }) => {
-    const [k, dir] = salSort[table];
-    salSort[table] = [key, k === key ? -dir : key === 'name' ? 1 : -1];
-    viewSalaries(table === 'players' ? 'players' : '');
+  'sal-sort': ({ key }) => {
+    teamSort = [key, teamSort[0] === key ? -teamSort[1] : key === 'name' ? 1 : -1];
+    viewSalaries('');
   },
   'trophy-season': ({ season }) => { trophySeason = Number(season); viewTrophies(); },
   'award-season': ({ season }) => { trophySeason = Number(season); cAwards(document.getElementById('cbody')); },

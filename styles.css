@@ -611,7 +611,6 @@ button.sresult:hover { border-color: var(--accent); }
 .bofferform h3 { margin: 0 0 6px; }
 .bpencil { background: none; padding: 6px; min-width: 36px; min-height: 36px; display: grid; place-items: center; color: var(--accent); font-size: .82rem; }
 .bpencil svg { width: 20px; height: 20px; }
-.bfoot { margin-top: 14px; }
 .bpickgrid { display: grid; gap: 0 18px; margin-bottom: 14px; }
 @media (min-width: 640px) { .bpickgrid { grid-template-columns: 1fr 1fr; } }
 .bofferform .bpickgrid { grid-template-columns: minmax(0, 1fr); }
@@ -620,22 +619,62 @@ button.sresult:hover { border-color: var(--accent); }
 .bpickgrid label .pos { flex: none; margin-right: 4px; }
 .bpickgrid small { color: var(--text2); font-weight: 700; }
 .bneedopts { display: flex; flex-wrap: wrap; gap: 4px 18px; }
-.sorttable th { padding: 0; }
-.sorttable th button { background: none; border-radius: 4px; padding: 8px 4px; width: 100%; text-align: inherit; font-size: .72rem; font-weight: 700; color: var(--text2); white-space: nowrap; }
-.sorttable th[aria-sort] button { color: var(--accent); }
-.sorttable tbody td { padding: 9px 4px; white-space: nowrap; }
-.sorttable td a { color: var(--text); font-weight: 700; }
 .captable tr.me td:first-child, .captable tr.me td:first-child a { color: var(--accent); }
-.captable td.pos-n { color: var(--green); font-weight: 800; }
-.teamsal { min-width: 560px; }
-.teamsal th:first-child, .teamsal td:first-child { position: sticky; left: 0; background: var(--panel); z-index: 1; padding-right: 10px; max-width: 140px; white-space: normal; line-height: 1.2; }
-.teamsal td:nth-child(n+3), .teamsal th:nth-child(n+3) { padding-left: 10px; }
-.playersal { font-size: .88rem; }
-.playersal td:first-child { white-space: normal; color: var(--text); }
-.playersal td small { margin-top: 3px; }
-.playersal tfoot td { padding: 10px 4px; }
-.playersal th.wideonly { color: var(--text2); font-weight: 700; font-size: .72rem; padding: 8px 4px; }
-.salteam { margin-bottom: 12px; }
+.heat { display: grid; place-items: center; height: 38px; border-radius: 7px; font-weight: 900; font-size: .95rem; }
+.capyears { font-size: .84rem; }
+.capyears th small { display: block; color: var(--text2); font-size: .68rem; }
+.capyears .tot td { padding: 8px 2px 0; }
+.capyears .heat { height: 32px; font-size: .86rem; }
+/* every team's cap, year by year */
+.capboard { width: 100%; border-collapse: separate; border-spacing: 0 5px; font-variant-numeric: tabular-nums; }
+.capboard th { padding: 0 3px; vertical-align: bottom; }
+.capboard th button { width: 100%; background: none; border-radius: 4px; padding: 4px 2px; font-size: .68rem; line-height: 1.2; text-transform: uppercase; letter-spacing: .04em; color: var(--text2); }
+.capboard th:first-child button { text-align: left; padding-left: 12px; }
+.capboard th.yr button { font-size: 1rem; font-weight: 900; font-style: italic; letter-spacing: 0; color: var(--text); }
+.capboard th.yr small { display: block; font-size: .74rem; font-style: normal; font-weight: 700; color: var(--text2); }
+.capboard th[aria-sort] button { color: var(--accent); box-shadow: inset 0 -2px var(--accent); }
+.capboard td { padding: 5px 3px; text-align: center; background: var(--panel); font-weight: 800; font-size: .95rem; white-space: nowrap; }
+.capboard td small { color: var(--muted); font-size: .72rem; }
+.capboard td:first-child { position: sticky; left: 0; z-index: 1; border-radius: 10px 0 0 10px; padding: 8px 8px 8px 12px; text-align: left; white-space: normal; line-height: 1.15; }
+.capboard td:last-child { border-radius: 0 10px 10px 0; padding-right: 6px; }
+.capboard td a { color: var(--text); }
+.capboard tr.me td { background: #12304a; }
+.capboard tr.me td a { color: var(--accent); }
+.capboard .cmax { color: var(--accent); }
+.capboard .neg { color: var(--hot); }
+.capboard .heat { min-width: 50px; }
+@media (max-width: 639px) {
+  .capboard td { font-size: .86rem; }
+  .capboard td, .capboard th { padding-left: 2px; padding-right: 2px; }
+  .capboard td small { display: none; }
+  .capboard td:first-child { width: 88px; min-width: 88px; font-size: .78rem; padding: 8px 4px 8px 9px; }
+  .capboard th:first-child { position: sticky; left: 0; z-index: 1; background: var(--bg); }
+  .capboard th button { font-size: .54rem; letter-spacing: 0; padding: 4px 0; }
+  .capboard .heat { min-width: 44px; font-size: .86rem; }
+}
+/* every player's salary, year by year */
+.salpick { margin-bottom: 4px; }
+.salgrid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; }
+.salgrid .tcard, .salhead { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+.salgrid .tcard { border-radius: 6px; }
+.salgrid .tcard.me { border-color: var(--accent); }
+.salgrid .tyears { grid-template-columns: repeat(5, 30px); align-content: center; gap: 2px; padding: 0 3px; }
+.salgrid .tyears span { height: 30px; font-size: .7rem; }
+.salhead { align-items: end; padding: 4px 1px; font-weight: 900; color: var(--text2); }
+.salhead .tinfo { display: none; }
+.salhead .tyears { grid-column: 2; }
+.salgrid .tyears.hdr span { height: auto; font-size: .66rem; font-weight: 900; letter-spacing: 0; color: var(--text2); }
+@media (min-width: 900px) {
+  .salgrid .tyears { grid-template-columns: repeat(5, 88px); gap: 3px; padding: 0 4px; }
+  .salgrid .tyears span { font-size: .95rem; }
+  .salgrid .ttop.dtile { min-height: 38px; padding: 3px 10px; }
+  .salgrid .thead { width: 30px; height: 30px; }
+  .salgrid .thead img { height: 38px; }
+  .salgrid .tinfo { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 12px; }
+  .salgrid .dtag { font-size: .84rem; opacity: 1; }
+  .salhead .tinfo { padding: 0 10px 0 48px; font-size: .74rem; text-transform: uppercase; letter-spacing: .04em; }
+  .salgrid .tyears.hdr span { font-size: 1rem; font-style: italic; color: var(--text); }
+}
 .cup { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 20px 14px; margin-bottom: 12px; text-align: center; border: 1px solid var(--line2); border-radius: var(--radius); background: radial-gradient(420px 170px at 50% 0, #223063, var(--panel)); color: var(--text2); }
 .cup svg { width: 52px; height: 52px; }
 .cup span { font-size: .74rem; font-weight: 900; letter-spacing: .12em; margin-top: 6px; }
