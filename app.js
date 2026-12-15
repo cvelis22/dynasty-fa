@@ -1,6 +1,6 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { SUPABASE_URL, SUPABASE_KEY, LEAGUE_NAME, MONEY } from './config.js?v=23';
-import { ICONS, SILHOUETTE } from './icons.js?v=22';
+import { ICONS, SILHOUETTE } from './icons.js?v=28';
 import { fetchSleeper, compareSleeper, fetchMoves, findPickups, readTrade, tradeImpact, releaseCost, fetchDraftOrderData, draftOrder, fetchSeason, seasonStandings } from './sleeper.js?v=27';
 import { ROOKIES } from './rookies.js?v=26';
 
@@ -51,7 +51,10 @@ const toLocalInput = (d) => { const t = new Date(d); return new Date(t - t.getTi
 const errMsg = (e) => e?.message || String(e);
 const myTeamId = () => S.me?.team_id;
 const isMinDeal = (years, annual) => Number(years) === 1 && Number(annual) === 1;
+// rulebook 1a: in the NFL for less than two seasons
+const isTaxi = (p) => !!p?.rookie_year && p.rookie_year >= S.settings.season - 1;
 const splitName = (n) => { const parts = String(n || '').trim().split(/\s+/); const first = parts.shift() || ''; return [first, parts.join(' ')]; };
+const shortName = (n) => { const [first, last] = splitName(n); return last ? `${first[0]}. ${last}` : first; };
 
 // Sleeper-style position chip
 const headshot = (p) => (p?.sleeper_id ? `https://sleepercdn.com/content/nfl/players/${encodeURIComponent(p.sleeper_id)}.jpg` : '');
@@ -904,8 +907,8 @@ function tileInner(r) {
   if (r.k) return `<span class="dtag">PICK</span><span class="dname">${esc(pickName(r.k))}</span>`;
   if (!r.c) return `<span class="dname dempty">Empty</span>`;
   const p = r.c.player;
-  return `<span class="dtag">${esc(p.position)} - ${esc(p.nfl_team || 'FA')}${isMinDeal(r.c.years, r.c.annual_amount) ? '<i class="dmin">MIN</i>' : ''}</span>
-    <span class="dname">${esc(p.name)}</span>`;
+  return `<span class="dtag">${esc(p.position)} - ${esc(p.nfl_team || 'FA')}${isTaxi(p) ? '<i class="dtaxi">TAXI</i>' : ''}</span>
+    <span class="dname"><span class="nfull">${esc(p.name)}</span><span class="nshort">${esc(shortName(p.name))}</span></span>`;
 }
 const tileClass = (r) => (r.k ? 'pick' : !r.c ? 'empty' : `dpos-${esc(r.c.player.position)}`);
 
@@ -921,7 +924,7 @@ async function viewTeam(teamId, sub) {
   const salary = sub === 'salary';
   const s = S.settings;
   const [contracts, picks, capYears] = await Promise.all([
-    q(sb.from('contracts').select('*,player:players(name,position,nfl_team,age,sleeper_id)').eq('team_id', t.id)),
+    q(sb.from('contracts').select('*,player:players(name,position,nfl_team,age,sleeper_id,rookie_year)').eq('team_id', t.id)),
     q(sb.from('draft_picks').select('*').eq('team_id', t.id)),
     q(sb.from('team_cap_years').select('*').eq('team_id', t.id).order('season')),
   ]);
@@ -1023,7 +1026,7 @@ async function viewLeague() {
   await Promise.all([loadLeague(), loadSettings()]);
   const s = S.settings;
   const [contracts, picks] = await Promise.all([
-    q(sb.from('contracts').select('*,player:players(name,position,nfl_team,age,sleeper_id)')),
+    q(sb.from('contracts').select('*,player:players(name,position,nfl_team,age,sleeper_id,rookie_year)')),
     q(sb.from('draft_picks').select('*').eq('draft_year', s.season)),
   ]);
   if (left()) return;
@@ -1055,6 +1058,9 @@ async function viewLeague() {
 // ---------- League: Trade Block ----------
 let blockFilter = 'ALL';
 let blockForm = ''; // '' | 'add' | 'needs'
+let blockEdit = false; // the pencil on my card
+let offerFor = null; // listing with its offer form open
+const OFFERS_ON = false; // Make Offer stays hidden until its tab in My Organization is built
 const NEED_OPTIONS = ['QB', 'RB', 'WR', 'TE', 'K', 'PICKS'];
 const posFilters = (list, on, action) => `<div class="mfilters">${list.map((p) => `<button class="mfilter ${p === on ? 'on' : ''} ${p !== 'ALL' ? 'pf-' + p : ''}" data-action="${action}" data-pos="${p}">${p}</button>`).join('')}</div>`;
 const dealEnd = (c) => c.start_year + c.years - 1;
@@ -1063,11 +1069,12 @@ const needChip = (p) => (p === 'PICKS' ? '<span class="pos">PICKS</span>' : pos(
 async function viewBlock() {
   const left = leftScreen();
   await Promise.all([loadLeague(), loadSettings()]);
-  const [block, needs, contracts, picks] = await Promise.all([
+  const [block, needs, contracts, picks, replies] = await Promise.all([
     q(sb.from('trade_block').select('*,contract:contracts(*,player:players(name,position,nfl_team,age,sleeper_id)),pick:draft_picks(*)').order('created_at', { ascending: false })),
     q(sb.from('trade_needs').select('*')),
     q(sb.from('contracts').select('*,player:players(name,position)').eq('team_id', myTeamId())),
     q(sb.from('draft_picks').select('*').eq('team_id', myTeamId())),
+    q(sb.from('trade_block_replies').select('*').order('created_at')),
   ]);
   if (left()) return;
   const mine = myTeamId();
@@ -1079,34 +1086,49 @@ async function viewBlock() {
     .sort((a, b) => !!b.list.length - !!a.list.length || new Date(b.list[0]?.created_at || 0) - new Date(a.list[0]?.created_at || 0) || a.t.sort_order - b.t.sort_order);
   const item = (b) => {
     const c = b.contract, k = b.pick;
+    const name = esc(c ? c.player.name : pickName(k));
+    const own = b.team_id === mine;
+    const got = replies.filter((r) => r.block_id === b.id);
+    const interested = got.filter((r) => r.kind === 'interest'), offers = got.filter((r) => r.kind === 'offer');
+    const myOffer = !own && offers.find((r) => r.team_id === mine);
+    const myInterest = !own && interested.some((r) => r.team_id === mine);
+    const side = own
+      ? (blockEdit ? `<button type="button" class="danger tiny" data-action="block-remove" data-id="${b.id}" data-name="${name}">Remove</button>`
+        : `<span class="bcount ${got.length ? 'on' : ''}">${got.length ? [interested.length && `${interested.length} interested`, offers.length && `${offers.length} offer${offers.length > 1 ? 's' : ''}`].filter(Boolean).join('<br>') : 'No replies yet'}</span>`)
+      : `<button type="button" class="tiny bint ${myInterest ? 'on' : ''}" aria-pressed="${myInterest}" data-action="block-interest" data-id="${b.id}" data-on="${myInterest ? 1 : ''}">${myInterest ? '✓ Interested' : 'Express Interest'}</button>
+         ${OFFERS_ON ? `<button type="button" class="primary tiny" data-action="block-offer" data-id="${b.id}">${offerFor === b.id ? 'Close' : myOffer ? 'Edit Offer' : 'Make Offer'}</button>` : ''}`;
+    const offerText = (r) => [r.summary && esc(r.summary), r.note && `“${esc(r.note)}”`].filter(Boolean).join(' · ');
     return `
       <div class="bitem">
-        <span class="thead ${k ? 'bpick' : ''}">${headshot(c?.player) ? `<img src="${headshot(c.player)}" alt="" loading="lazy" onerror="this.remove()">` : ''}</span>
-        <div class="binfo">
-          <b>${esc(c ? c.player.name : pickName(k))}</b>
-          <div class="prow">${c ? playerLine(c.player) : '<span class="pmeta">Draft pick</span>'}</div>
-          ${b.note ? `<p class="bnote">“${esc(b.note)}”</p>` : ''}
+        <div class="bmain">
+          <span class="thead ${k ? 'bpick' : ''}">${headshot(c?.player) ? `<img src="${headshot(c.player)}" alt="" loading="lazy" onerror="this.remove()">` : ''}</span>
+          <div class="binfo"><b>${name}</b><div class="prow">${c ? playerLine(c.player) : '<span class="pmeta">Draft pick</span>'}</div></div>
+          <div class="bdeal"><b>${dealText((c || k).annual_amount, (c || k).years)}</b><small>thru ${c ? dealEnd(c) : k.draft_year + k.years - 1}</small></div>
         </div>
-        <div class="bdeal"><b>${dealText((c || k).annual_amount, (c || k).years)}</b><small>${c ? `thru ${dealEnd(c)}` : ''}</small>
-          ${b.team_id === mine || S.me.is_commissioner ? `<button type="button" class="ghost tiny" data-action="block-remove" data-id="${b.id}" data-name="${esc(c ? c.player.name : pickName(k))}" data-mine="${b.team_id === mine ? 1 : ''}">Remove</button>` : ''}</div>
+        <div class="bside ${own ? 'own' : ''}">${side}</div>
+        ${b.note ? `<p class="bnote">“${esc(b.note)}”</p>` : ''}
+        ${own && interested.length ? `<p class="breply"><span class="blabel">INTERESTED</span> ${interested.map((r) => esc(teamName(r.team_id))).join(', ')}</p>` : ''}
+        ${own ? offers.map((r) => `<div class="breply boffer"><div><span class="blabel">OFFER</span> <b>${esc(teamName(r.team_id))}</b><br>${offerText(r)}</div><button type="button" class="ghost tiny" data-action="block-reply-remove" data-id="${b.id}" data-team="${r.team_id}">Dismiss</button></div>`).join('') : ''}
+        ${myOffer && offerFor !== b.id ? `<p class="breply"><span class="blabel">YOUR OFFER</span> ${offerText(myOffer)}</p>` : ''}
+        ${offerFor === b.id && !own ? blockOfferHtml(b, name, myOffer, contracts, picks) : ''}
       </div>`;
   };
   app.innerHTML = `
     ${leagueHead('block')}
     <div class="btnrow bactions">
-      <button type="button" class="${blockForm === 'add' ? 'ghost' : 'primary'}" data-action="block-form" data-form="add">${blockForm === 'add' ? 'Close' : '+ Add to the block'}</button>
+      <button type="button" class="${blockForm === 'add' ? 'ghost' : 'primary'}" data-action="block-form" data-form="add">${blockForm === 'add' ? 'Close' : '+ Add to Block'}</button>
       <button type="button" class="ghost" data-action="block-form" data-form="needs">${blockForm === 'needs' ? 'Close' : 'What I need'}</button>
     </div>
     ${blockForm === 'add' ? blockAddHtml(block, contracts, picks) : blockForm === 'needs' ? blockNeedsHtml(need[mine]) : ''}
     ${posFilters(['ALL', ...NEED_OPTIONS], blockFilter, 'block-filter')}
     <div class="bteams">${teams.map(({ t, list, need: n }) => `
       <div class="card bteam ${t.id === mine ? 'me' : ''}">
-        <div class="top"><h3><a href="${t.id === mine ? '#/org' : `#/league/${t.id}`}">${esc(t.name)}</a></h3>${list.length ? `<span class="count">${list.length}</span>` : ''}</div>
+        <div class="top"><h3><a href="${t.id === mine ? '#/org' : `#/league/${t.id}`}">${esc(t.name)}</a></h3>${list.length ? (t.id === mine ? `<button type="button" class="bpencil ${blockEdit ? 'on' : ''}" data-action="block-edit" aria-label="${blockEdit ? 'Done editing' : 'Edit my trade block'}">${blockEdit ? 'Done' : ICONS.pencil}</button>` : `<span class="count">${list.length}</span>`) : ''}</div>
         ${n && (n.positions.length || n.note) ? `<p class="bneeds"><span>LOOKING FOR</span>${n.positions.map(needChip).join('')}${n.note ? ` <em>${esc(n.note)}</em>` : ''}</p>` : ''}
         ${list.map(item).join('')}
       </div>`).join('')}</div>
     ${teams.length ? '' : `<p class="empty">${blockFilter === 'ALL' ? 'Nothing on the trade block yet.' : `No ${blockFilter === 'PICKS' ? 'draft picks' : `${blockFilter}s`} on the block right now.`}</p>`}
-    <p class="muted small bfoot">This is just for advertising. Make your trades in Sleeper like always. Players and picks come off the block when they're traded or released.</p>`;
+    <p class="muted small bfoot">Only the two teams involved see who's interested. Make your trades in Sleeper like always. Players and picks come off the block when they're traded or released.</p>`;
 
   const add = document.getElementById('blockAdd');
   if (add) {
@@ -1137,20 +1159,53 @@ async function viewBlock() {
     blockForm = '';
     if (!left()) viewBlock();
   };
+
+  const of = document.getElementById('blockOffer');
+  if (of) {
+    const btn = of.querySelector('button.primary');
+    const ids = (name) => [...of.querySelectorAll(`[name=${name}]:checked`)].map((x) => Number(x.value));
+    const ready = () => { btn.disabled = !(ids('c').length + ids('k').length || of.note.value.trim()); };
+    of.oninput = ready;
+    ready();
+    of.onsubmit = async (e) => {
+      e.preventDefault();
+      btn.disabled = true;
+      const { error } = await sb.rpc('trade_block_reply', { p_block_id: Number(of.dataset.id), p_kind: 'offer', p_contract_ids: ids('c'), p_pick_ids: ids('k'), p_note: of.note.value.trim() || null });
+      if (error) { btn.disabled = false; return toast(errMsg(error), 'bad'); }
+      toast('Offer sent.', 'good');
+      offerFor = null;
+      if (!left()) viewBlock();
+    };
+  }
 }
+
+// checkboxes for my players and picks
+function assetGrid(contracts, picks, checked = () => false) {
+  const opt = (name, id, label, sub) => `<label class="check"><input type="checkbox" name="${name}" value="${id}" ${checked(name, id) ? 'checked' : ''}><span>${label}</span><small>${sub}</small></label>`;
+  const cs = contracts.filter((c) => dealEnd(c) >= S.settings.season).sort((a, b) => posRank(a.player.position) - posRank(b.player.position) || b.annual_amount - a.annual_amount);
+  const ks = [...picks].sort((a, b) => a.draft_year - b.draft_year || a.round - b.round);
+  return `<div class="bpickgrid">
+        ${cs.map((c) => opt('c', c.id, `${pos(c.player.position)} ${esc(c.player.name)}`, dealText(c.annual_amount, c.years))).join('')}
+        ${ks.map((k) => opt('k', k.id, esc(pickName(k)), dealText(k.annual_amount, k.years))).join('')}
+      </div>`;
+}
+
+// name is already escaped
+const blockOfferHtml = (b, name, offer, contracts, picks) => `
+    <form class="bofferform" id="blockOffer" data-id="${b.id}">
+      <h3>Your offer for ${name}</h3>
+      ${assetGrid(contracts, picks, (n, id) => !!offer && (n === 'c' ? offer.contract_ids : offer.pick_ids).includes(id))}
+      <label>Note (optional)<input name="note" maxlength="140" value="${esc(offer?.note || '')}" placeholder="Plus $5 cash for 2027" autocomplete="off"></label>
+      <div class="btnrow"><button class="primary">${offer ? 'Update offer' : 'Send offer'}</button>${offer ? `<button type="button" class="danger" data-action="block-reply-remove" data-id="${b.id}" data-team="${offer.team_id}">Withdraw</button>` : ''}</div>
+      <p class="muted small">${esc(teamName(b.team_id))} gets one phone alert. Nobody else sees your offer.</p>
+    </form>`;
 
 function blockAddHtml(block, contracts, picks) {
   const on = new Set(block.map((b) => (b.contract_id ? `c${b.contract_id}` : `k${b.pick_id}`)));
-  const cs = contracts.filter((c) => dealEnd(c) >= S.settings.season && !on.has(`c${c.id}`)).sort((a, b) => posRank(a.player.position) - posRank(b.player.position) || b.annual_amount - a.annual_amount);
-  const ks = picks.filter((k) => !on.has(`k${k.id}`)).sort((a, b) => a.draft_year - b.draft_year || a.round - b.round);
-  const opt = (name, id, label, sub) => `<label class="check"><input type="checkbox" name="${name}" value="${id}"><span>${label}</span><small>${sub}</small></label>`;
   return `
     <form class="card" id="blockAdd">
       <h3>Add to the block</h3>
-      <div class="bpickgrid">
-        ${cs.map((c) => opt('c', c.id, `${pos(c.player.position)} ${esc(c.player.name)}`, dealText(c.annual_amount, c.years))).join('')}
-        ${ks.map((k) => opt('k', k.id, esc(pickName(k)), dealText(k.annual_amount, k.years))).join('')}
-      </div>
+      ${assetGrid(contracts.filter((c) => !on.has(`c${c.id}`)), picks.filter((k) => !on.has(`k${k.id}`)))}
       <label>Note (optional)<input name="note" maxlength="140" placeholder="Looking for a young RB" autocomplete="off"></label>
       <button class="primary wide" disabled>Pick who to post</button>
       <p class="muted small">Every other owner gets one phone alert for this post.</p>
@@ -2380,11 +2435,30 @@ const actions = {
   noop: () => {},
   'block-form': ({ form }) => { blockForm = blockForm === form ? '' : form; viewBlock(); },
   'block-filter': ({ pos: p }) => { blockFilter = p; viewBlock(); },
-  'block-remove': async ({ id, name, mine }) => {
-    if (!confirm(`Take ${name} off the block?${mine ? '' : " This is another team's listing."}`)) return;
+  'block-remove': async ({ id, name }) => {
+    if (!confirm(`Take ${name} off the block?`)) return;
     const { error } = await sb.rpc('trade_block_remove', { p_id: Number(id) });
     if (error) throw error;
     toast(`${name} is off the block.`, 'good');
+    viewBlock();
+  },
+  'block-edit': () => { blockEdit = !blockEdit; viewBlock(); },
+  'block-offer': ({ id }) => { offerFor = offerFor === Number(id) ? null : Number(id); viewBlock(); },
+  'block-interest': async ({ id, on }, btn) => {
+    btn.disabled = true;
+    const { error } = on
+      ? await sb.rpc('trade_block_reply_remove', { p_block_id: Number(id), p_team_id: myTeamId(), p_kind: 'interest' })
+      : await sb.rpc('trade_block_reply', { p_block_id: Number(id), p_kind: 'interest' });
+    if (error) { btn.disabled = false; throw error; }
+    toast(on ? 'Interest taken back.' : "They've been told you're interested.", 'good');
+    viewBlock();
+  },
+  'block-reply-remove': async ({ id, team }) => {
+    const own = Number(team) === myTeamId();
+    if (!confirm(own ? 'Withdraw your offer?' : `Dismiss the offer from ${teamName(Number(team))}?`)) return;
+    const { error } = await sb.rpc('trade_block_reply_remove', { p_block_id: Number(id), p_team_id: Number(team), p_kind: 'offer' });
+    if (error) throw error;
+    offerFor = null;
     viewBlock();
   },
   'sal-pos': ({ pos: p }) => { salPos = p; viewSalaries('players'); },
