@@ -1,6 +1,6 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { SUPABASE_URL, SUPABASE_KEY, LEAGUE_NAME, MONEY } from './config.js';
-import { ICONS, SILHOUETTE } from './icons.js';
+import { ICONS, SILHOUETTE } from './icons.js?v=22';
 import { fetchSleeper, compareSleeper, fetchMoves, findPickups, readTrade, tradeImpact, releaseCost } from './sleeper.js';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
@@ -204,49 +204,58 @@ async function start() {
   route();
 }
 
+// old addresses still work (phone alerts and saved links use them)
+const OLD_TABS = { auctions: 'center', board: 'center', my: 'center', depth: 'league', team: 'league', teams: 'league', me: 'alerts', commish: 'settings' };
+let routeId = 0;
+// a screen that finishes loading after the user moved on must not draw over the new one
+const leftScreen = () => { const id = routeId; return () => id !== routeId; };
+
 function route() {
   if (!S.me?.is_approved) return;
   const parts = location.hash.replace(/^#\/?/, '').split('/');
-  let tab = parts[0] || 'auctions';
-  if (tab === 'board') tab = 'auctions';
-  if (tab === 'team' || tab === 'teams') tab = 'depth';
+  let tab = parts[0] || 'center';
   let popup = null;
-  if (tab === 'a') { popup = Number(parts[1]); tab = 'auctions'; parts[1] = 'live'; }
+  if (tab === 'commish' && !S.me.is_commissioner) tab = 'nicetry';
+  if (tab === 'my') parts[1] = 'my';
+  if (tab === 'a') { popup = Number(parts[1]); tab = 'center'; parts[1] = 'live'; }
+  tab = OLD_TABS[tab] || tab;
   if (modalId && popup !== modalId) closeAuction();
   S.live = null;
-  document.body.classList.toggle('madden', tab === 'auctions');
-  const leagueView = tab === 'depth' && (parts[1] === 'league' || (!parts[1] && depthMode === 'league'));
-  document.body.classList.toggle('wide', leagueView);
-  document.body.classList.toggle('teamwide', tab === 'depth' && !leagueView);
-  renderNav(tab);
-  window.scrollTo(0, 0);
+  routeId++;
   const views = {
-    auctions: () => viewAuctions(parts[1] || 'live'),
-    depth: () => (parts[1] === 'league' || (!parts[1] && depthMode === 'league') ? viewLeague() : viewDepth(Number(parts[1]) || myTeamId())),
-    my: viewMy,
-    me: viewMe,
-    commish: () => viewCommish(parts[1] || 'review'),
+    center: () => (parts[1] === 'draft' ? viewDraft() : parts[1] === 'my' ? viewMy() : viewAuctions(parts[1] || 'live')),
+    league: () => (Number(parts[1]) ? viewTeam(Number(parts[1]), parts[2]) : viewLeague()),
+    org: () => viewTeam(myTeamId(), parts[1]),
+    alerts: viewAlerts,
+    settings: () => viewSettings(parts[1]),
+    nicetry: async () => { app.innerHTML = '<div class="nicetry">Nice Try...</div>'; },
   };
-  (views[tab] || views.auctions)().then(() => { if (popup) openAuction(popup); }).catch((e) => {
-    app.innerHTML = `<div class="card error">Something went wrong: ${esc(errMsg(e))}</div>`;
+  if (!views[tab]) tab = 'center';
+  document.body.classList.toggle('madden', tab === 'center');
+  document.body.classList.toggle('wide', tab === 'league' && !Number(parts[1]));
+  document.body.classList.toggle('teamwide', tab === 'org' || (tab === 'league' && !!Number(parts[1])));
+  renderNav(tab === 'nicetry' ? 'settings' : tab);
+  window.scrollTo(0, 0);
+  const left = leftScreen();
+  views[tab]().then(() => { if (popup && !left()) openAuction(popup); }).catch((e) => {
+    if (!left()) app.innerHTML = `<div class="card error">Something went wrong: ${esc(errMsg(e))}</div>`;
   });
 }
 
-let activeTab = 'auctions';
+let activeTab = 'center';
 function renderNav(tab) {
   if (tab) activeTab = tab;
   if (!S.me?.is_approved) { nav.hidden = true; return; }
   nav.hidden = false;
   const tabs = [
-    ['auctions', '#/auctions', ICONS.gavel, 'Auctions'],
-    ['depth', '#/depth', ICONS.clipboard, 'Depth Chart'],
-    ['my', '#/my', ICONS.bids, 'My Bids'],
-    ['me', '#/me', ICONS.bell, 'Alerts'],
+    ['center', ICONS.football, 'Off-Season Center'],
+    ['league', ICONS.trophy, 'League'],
+    ['org', ICONS.shield, 'My Organization'],
+    ['alerts', ICONS.bell, 'Alerts'],
+    ['settings', ICONS.gear, 'Settings'],
   ];
-  tabs.push(['commish', '#/commish', ICONS.gear, 'Commish']);
-  const isActive = (k) => k === activeTab;
-  nav.innerHTML = tabs.map(([k, href, icon, label]) =>
-    `<a href="${href}" class="${isActive(k) ? 'active' : ''}"><span class="ico">${icon}${k === 'me' && S.unread ? `<i class="dot">${S.unread}</i>` : ''}</span>${label}</a>`
+  nav.innerHTML = tabs.map(([k, icon, label]) =>
+    `<a href="#/${k}" class="${k === 'org' ? 'org ' : ''}${k === activeTab ? 'active' : ''}"><span class="ico">${icon}${k === 'alerts' && S.unread ? `<i class="dot">${S.unread}</i>` : ''}</span><span class="nlabel">${label}</span></a>`
   ).join('');
 }
 
@@ -366,38 +375,57 @@ function renderPending() {
 // ======================================================================
 let auctionPosFilter = 'ALL';
 
+// top of every Off-Season Center screen. sub = live | next | my | results | draft
+function centerHead(sub, counts = []) {
+  const cap = S.myCap;
+  const n = (st) => counts.filter((c) => c.status === st).length;
+  const t = (k, label) => `<a href="#/center/${k}" class="${sub === k ? 'on' : ''}">${label}</a>`;
+  return `
+    <div class="mhead">
+      <div class="mtitle">${ICONS.football}<span>OFF-SEASON<br>CENTER</span></div>
+      <div class="mwallet">
+        <span class="mpill" title="Roster"><span class="mpill-ico">▦</span>${cap ? `${filled(cap)}/${cap.roster_size}` : '—'}</span>
+        <span class="mpill coin" title="Max offer"><span class="mcoin">$</span>${cap ? num(cap.max_offer) : '—'}</span>
+      </div>
+    </div>
+    <div class="seg full">
+      <a href="#/center" class="${sub !== 'draft' ? 'on' : ''}">Auction</a>
+      <a href="#/center/draft" class="${sub === 'draft' ? 'on' : ''}">Draft</a>
+    </div>
+    ${sub === 'draft' ? '' : `<div class="mtabs">
+      ${t('live', `LIVE <small>${n('open')}</small>`)}${t('next', `UP NEXT <small>${n('queued')}</small>`)}${t('my', 'MY BIDS')}${t('results', 'RESULTS')}
+    </div>`}`;
+}
+const auctionCounts = () => q(sb.from('auctions').select('status').in('status', ['open', 'queued']));
+
+async function viewDraft() {
+  const left = leftScreen();
+  await loadLeague();
+  if (left()) return;
+  app.innerHTML = `${centerHead('draft')}
+    <div class="soon">${ICONS.clipboard}<b>Coming soon</b><span>The rookie draft will be tracked here.</span></div>`;
+}
+
 async function viewAuctions(sub) {
+  const left = leftScreen();
+  if (!['live', 'next', 'results'].includes(sub)) sub = 'live';
   S.live = () => viewAuctions(sub);
   await loadLeague();
   const statuses = { live: ['open'], next: ['queued'], results: ['pending_review', 'awarded'] }[sub] || ['open'];
   const [auctions, mine, counts] = await Promise.all([
     q(sb.from('auctions').select(AUCTION_SELECT).in('status', statuses).order('id', { ascending: false }).limit(sub === 'results' ? 60 : 200)),
     q(sb.from('bids').select('auction_id').eq('team_id', myTeamId())),
-    q(sb.from('auctions').select('status').in('status', ['open', 'queued'])),
+    auctionCounts(),
   ]);
-  if (activeTab !== 'auctions') return;
+  if (left()) return;
   const myIds = new Set(mine.map((b) => b.auction_id));
   let list = auctions;
   if (sub === 'live') list.sort((x, y) => new Date(x.ends_at) - new Date(y.ends_at));
   if (sub === 'next') list.sort((x, y) => x.id - y.id);
   const shown = auctionPosFilter === 'ALL' ? list : list.filter((a) => a.player?.position === auctionPosFilter);
-  const cap = S.myCap;
-  const liveN = counts.filter((c) => c.status === 'open').length;
-  const nextN = counts.filter((c) => c.status === 'queued').length;
 
   app.innerHTML = `
-    <div class="mhead">
-      <div class="mtitle">${ICONS.gavel}<span>AUCTIONS</span></div>
-      <div class="mwallet">
-        <span class="mpill" title="Roster"><span class="mpill-ico">▦</span>${cap ? `${filled(cap)}/${cap.roster_size}` : '—'}</span>
-        <span class="mpill coin" title="Max offer"><span class="mcoin">$</span>${cap ? num(cap.max_offer) : '—'}</span>
-      </div>
-    </div>
-    <div class="mtabs">
-      <a href="#/auctions/live" class="${sub === 'live' ? 'on' : ''}">LIVE <small>${liveN}</small></a>
-      <a href="#/auctions/next" class="${sub === 'next' ? 'on' : ''}">UP NEXT <small>${nextN}</small></a>
-      <a href="#/auctions/results" class="${sub === 'results' ? 'on' : ''}">RESULTS</a>
-    </div>
+    ${centerHead(sub, counts)}
     <div class="mfilters">
       ${['ALL', ...POS_ORDER].map((p) => `<button class="mfilter ${p === auctionPosFilter ? 'on' : ''} ${p !== 'ALL' ? 'pf-' + p : ''}" data-action="pos-filter" data-pos="${p}">${p}</button>`).join('')}
     </div>
@@ -575,7 +603,7 @@ function closeAuction() {
   S.modalLive = null;
   document.getElementById('modal')?.remove();
   document.body.classList.remove('modal-open');
-  if (location.hash.startsWith('#/a/')) history.replaceState(null, '', '#/auctions');
+  if (location.hash.startsWith('#/a/')) history.replaceState(null, '', '#/center');
 }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && modalId) closeAuction(); });
 
@@ -734,7 +762,6 @@ function commishAuctionTools(a) {
 // DEPTH CHART: Team mode (one roster, rows + yearly salaries) and
 // League mode (every roster side by side, like Sleeper's slow auction board)
 // ======================================================================
-let depthMode = localStorage.getItem('depthMode') || 'team';
 
 function buildDepthChart(contracts, lineup) {
   const pool = [...contracts].sort((a, b) => b.annual_amount - a.annual_amount || a.player.name.localeCompare(b.player.name));
@@ -799,31 +826,88 @@ function tileInner(r) {
 }
 const tileClass = (r) => (r.k ? 'pick' : !r.c ? 'empty' : `dpos-${esc(r.c.player.position)}`);
 
-function depthModeSwitch(teamId) {
-  return `<div class="seg">
-    <a href="#/depth/${teamId || myTeamId()}" class="${depthMode === 'team' ? 'on' : ''}">Team</a>
-    <a href="#/depth/league" class="${depthMode === 'league' ? 'on' : ''}">League</a>
-  </div>`;
-}
-
-async function viewDepth(teamId) {
-  depthMode = 'team'; localStorage.setItem('depthMode', 'team');
+// one team: depth chart + salary. Mine is My Organization; the rest open from League.
+async function viewTeam(teamId, sub) {
+  const left = leftScreen();
   await Promise.all([loadLeague(), loadSettings()]);
-  const t = S.teams[teamId] || S.myTeam;
+  if (left()) return;
+  const t = S.teams[teamId];
   if (!t) { app.innerHTML = '<p class="empty">Team not found.</p>'; return; }
+  const own = activeTab === 'org';
+  const base = own ? '#/org' : `#/league/${t.id}`;
+  const salary = sub === 'salary';
   const s = S.settings;
   const [contracts, picks, capYears] = await Promise.all([
     q(sb.from('contracts').select('*,player:players(name,position,nfl_team,age,sleeper_id)').eq('team_id', t.id)),
-    q(sb.from('draft_picks').select('*').eq('team_id', t.id).eq('draft_year', s.season)),
+    q(sb.from('draft_picks').select('*').eq('team_id', t.id)),
     q(sb.from('team_cap_years').select('*').eq('team_id', t.id).order('season')),
   ]);
-  if (activeTab !== 'depth') return;
+  if (left()) return;
   const cap = S.caps[t.id];
-  const rows = depthRows(contracts.filter((c) => activeIn(c, s.season)), picks);
-  const seasons = range(s.season, s.season + s.max_years - 1);
   const teams = Object.values(S.teams).sort((a, b) => a.sort_order - b.sort_order);
-  const nStart = (s.lineup || []).length;
 
+  app.innerHTML = `
+    ${own ? `<div class="orghead"><span class="orgbadge">${ICONS.shield}</span><div><span class="orgtag">MY ORGANIZATION</span><h1>${esc(t.name)}</h1></div></div>` : `
+    <div class="dtoolbar">
+      <a class="dback" href="#/league" aria-label="Back to League">‹</a>
+      <select class="teamselect" id="depthTeam">
+        ${teams.map((x) => `<option value="${x.id}" ${x.id === t.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
+      </select>
+    </div>`}
+    <div class="dstats">
+      <div class="dstat"><span>ROSTER</span><b>${filled(cap)}<small>/${cap?.roster_size ?? '—'}</small></b></div>
+      <div class="dstat"><span>CAP NUMBER</span><b>${money(cap?.cap_hit)}<small>/${money(s.salary_cap)}</small></b></div>
+      <div class="dstat ${cap && Number(cap.max_offer) < 0 ? 'neg' : 'pos'}"><span>MAX OFFER</span><b>${money(cap?.max_offer)}</b></div>
+    </div>
+    <div class="mtabs">
+      <a href="${base}" class="${salary ? '' : 'on'}">DEPTH CHART</a>
+      <a href="${base}/salary" class="${salary ? 'on' : ''}">SALARY</a>
+    </div>
+    ${salary ? salaryHtml(contracts, picks, capYears) : depthHtml(contracts, picks)}`;
+  const pick = document.getElementById('depthTeam');
+  if (pick) pick.onchange = (e) => { location.hash = `#/league/${e.target.value}${salary ? '/salary' : ''}`; };
+}
+
+// cap totals by season, then every contract and pick that adds up to them
+function salaryHtml(contracts, picks, capYears) {
+  const seasons = capYears.map((y) => y.season);
+  const inRange = (d) => d.start_year + d.years - 1 >= seasons[0] && d.start_year <= seasons.at(-1);
+  const rows = [
+    ...contracts.map((c) => ({ c })).filter((r) => inRange(deal(r)))
+      .sort((a, b) => b.c.annual_amount - a.c.annual_amount || b.c.years - a.c.years || a.c.player.name.localeCompare(b.c.player.name)),
+    ...picks.map((k) => ({ k })).filter((r) => inRange(deal(r)))
+      .sort((a, b) => a.k.draft_year - b.k.draft_year || a.k.round - b.k.round || a.k.original_team.localeCompare(b.k.original_team)),
+  ];
+  const heads = seasons.map((y) => `<th>${y}</th>`).join('');
+  const line = (label, f) => `<tr><td>${label}</td>${capYears.map((y) => `<td>${f(y)}</td>`).join('')}</tr>`;
+  const body = (list) => list.map((r) => `
+        <tr><td>${r.c ? `<b>${esc(r.c.player.name)}</b><small>${pos(r.c.player.position)} ${esc(r.c.player.nfl_team || 'FA')}</small>` : `<b>${esc(pickName(r.k))}</b>`}</td>
+          ${seasons.map((y) => { const c = yearCell(r, y); return `<td><span class="ycell ${c.cls}">${c.text}</span></td>`; }).join('')}</tr>`).join('');
+  const block = (title, list) => (list.length ? `
+    <div class="card">
+      <h3>${title} <span class="count">${list.length}</span></h3>
+      <table class="captable saltable"><tr><th></th>${heads}</tr>${body(list)}</table>
+    </div>` : '');
+  return `
+    <div class="card">
+      <h3>Cap by season</h3>
+      <table class="captable">
+        <tr><th></th>${heads}</tr>
+        ${line('Salaries + picks', (y) => money(y.salaries))}
+        ${line('Received cap', (y) => (Number(y.received) ? money(-y.received) : '—'))}
+        ${line('Dead cap', (y) => (Number(y.dead) ? money(y.dead) : '—'))}
+        <tr class="tot"><td>Cap number</td>${capYears.map((y) => `<td>${money(y.total)}</td>`).join('')}</tr>
+      </table>
+    </div>
+    ${block('Contracts', rows.filter((r) => r.c))}
+    ${block('Draft picks', rows.filter((r) => r.k))}`;
+}
+
+function depthHtml(contracts, allPicks) {
+  const s = S.settings;
+  const rows = depthRows(contracts.filter((c) => activeIn(c, s.season)), allPicks.filter((k) => k.draft_year === s.season));
+  const seasons = range(s.season, s.season + s.max_years - 1);
+  const nStart = (s.lineup || []).length;
   const card = (r) => `
     <div class="tcard">
       <div class="ttop dtile ${tileClass(r)}">
@@ -838,45 +922,22 @@ async function viewDepth(teamId) {
       <div class="tcolhead"><b>${title}</b><div class="tyears hdr">${seasons.map((y) => `<span>'${String(y).slice(2)}</span>`).join('')}</div></div>
       ${list.map(card).join('')}
     </div>`;
-
-  app.innerHTML = `
-    <div class="dtoolbar">
-      <select class="teamselect" id="depthTeam">
-        ${teams.map((x) => `<option value="${x.id}" ${x.id === t.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
-      </select>
-      ${depthModeSwitch(t.id)}
-    </div>
-    <div class="dstats">
-      <div class="dstat"><span>ROSTER</span><b>${filled(cap)}<small>/${cap?.roster_size ?? '—'}</small></b></div>
-      <div class="dstat"><span>CAP NUMBER</span><b>${money(cap?.cap_hit)}<small>/${money(s.salary_cap)}</small></b></div>
-      <div class="dstat ${cap && Number(cap.max_offer) < 0 ? 'neg' : 'pos'}"><span>MAX OFFER</span><b>${money(cap?.max_offer)}</b></div>
-    </div>
+  return `
     <div class="tcols">
       ${column('STARTERS', rows.slice(0, nStart))}
       ${column('BENCH', rows.slice(nStart))}
-    </div>
-    <div class="card capcard">
-      <h3>Cap by season</h3>
-      <table class="captable">
-        <tr><th></th>${capYears.map((y) => `<th>${y.season}</th>`).join('')}</tr>
-        <tr><td>Salaries + picks</td>${capYears.map((y) => `<td>${money(y.salaries)}</td>`).join('')}</tr>
-        <tr><td>Received cap</td>${capYears.map((y) => `<td>${Number(y.received) ? money(-y.received) : '—'}</td>`).join('')}</tr>
-        <tr><td>Dead cap</td>${capYears.map((y) => `<td>${Number(y.dead) ? money(y.dead) : '—'}</td>`).join('')}</tr>
-        <tr class="tot"><td>Cap number</td>${capYears.map((y) => `<td>${money(y.total)}</td>`).join('')}</tr>
-      </table>
     </div>`;
-  document.getElementById('depthTeam').onchange = (e) => { location.hash = `#/depth/${e.target.value}`; };
 }
 
 async function viewLeague() {
-  depthMode = 'league'; localStorage.setItem('depthMode', 'league');
+  const left = leftScreen();
   await Promise.all([loadLeague(), loadSettings()]);
   const s = S.settings;
   const [contracts, picks] = await Promise.all([
     q(sb.from('contracts').select('*,player:players(name,position,nfl_team,age,sleeper_id)')),
     q(sb.from('draft_picks').select('*').eq('draft_year', s.season)),
   ]);
-  if (activeTab !== 'depth') return;
+  if (left()) return;
   const nStart = (s.lineup || []).length;
   const teams = Object.values(S.teams).sort((a, b) => (b.id === myTeamId()) - (a.id === myTeamId()) || a.sort_order - b.sort_order);
   const col = (t) => {
@@ -884,7 +945,7 @@ async function viewLeague() {
     const rows = depthRows(contracts.filter((c) => c.team_id === t.id && activeIn(c, s.season)), picks.filter((k) => k.team_id === t.id));
     return `
       <div class="lcol ${t.id === myTeamId() ? 'me' : ''}">
-        <a class="lhead" href="#/depth/${t.id}">
+        <a class="lhead" href="${t.id === myTeamId() ? '#/org' : `#/league/${t.id}`}">
           <b>${esc(t.name)}</b>
           <span class="lstats"><span>${filled(cap)}/${cap?.roster_size ?? '—'}</span><span>${money(cap?.cap_hit)}</span><span class="${Number(cap?.max_offer) < 0 ? 'neg' : 'accent'}">${money(cap?.max_offer)}</span></span>
         </a>
@@ -897,7 +958,7 @@ async function viewLeague() {
       </div>`;
   };
   app.innerHTML = `
-    <div class="dtoolbar"><h1 class="ltitle">League</h1>${depthModeSwitch()}</div>
+    <div class="dtoolbar"><h1 class="ltitle">League Depth Chart</h1></div>
     <div class="lboard">${teams.map(col).join('')}</div>`;
 }
 
@@ -905,12 +966,13 @@ async function viewLeague() {
 // MY BIDS
 // ======================================================================
 async function viewMy() {
+  const left = leftScreen();
   S.live = viewMy;
   await loadLeague();
-  const mine = await q(sb.from('bids').select('auction_id').eq('team_id', myTeamId()));
+  const [mine, counts] = await Promise.all([q(sb.from('bids').select('auction_id').eq('team_id', myTeamId())), auctionCounts()]);
   const ids = [...new Set(mine.map((b) => b.auction_id))];
   const auctions = ids.length ? await q(sb.from('auctions').select(AUCTION_SELECT).in('id', ids)) : [];
-  if (activeTab !== 'my') return;
+  if (left()) return;
   const ours = (a) => a.high?.team_id === myTeamId();
   const byEnd = (x, y) => new Date(x.ends_at) - new Date(y.ends_at);
   const leading = auctions.filter((a) => a.status === 'open' && ours(a)).sort(byEnd);
@@ -929,12 +991,13 @@ async function viewMy() {
     <div class="grid">${list.map((a) => listCard(a, myIds)).join('')}</div>` : '';
 
   app.innerHTML = `
+    ${centerHead('my', counts)}
     <div class="card stats">
       <div><div class="muted tiny">MAX OFFER</div><div class="big accent">${money(cap)}</div></div>
       <div><div class="muted tiny">IN WINNING BIDS</div><div class="big">${money(committed)}</div></div>
       <div><div class="muted tiny">LEFT TO BID</div><div class="big">${money(cap - committed)}</div></div>
     </div>
-    ${!ids.length ? '<p class="empty">You haven\'t bid on anyone yet. Head to Auctions.</p>' : ''}
+    ${!ids.length ? '<p class="empty">You haven\'t bid on anyone yet.</p>' : ''}
     ${section('Outbid: raise your offer', outbid)}
     ${section('Winning', leading)}
     ${section('Won: waiting for approval', pending)}
@@ -1023,22 +1086,22 @@ async function pushState(isIOS, standalone) {
 }
 
 // ======================================================================
-// ALERTS + MY ACCOUNT
+// ALERTS
 // ======================================================================
-async function viewMe() {
+async function viewAlerts() {
+  const left = leftScreen();
   const notes = await q(sb.from('notifications').select('*').order('created_at', { ascending: false }).limit(40));
-  if (activeTab !== 'me') return;
-  const me = S.me;
+  if (left()) return;
   const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
   const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   const pstate = await pushState(isIOS, standalone);
-  if (activeTab !== 'me') return;
+  if (left()) return;
   app.innerHTML = `
     ${pushCardHtml(pstate, isIOS, standalone)}
     <div class="card">
       <div class="top"><h3>Alerts</h3>${notes.some((n) => !n.read_at) ? '<button class="ghost tiny" data-action="mark-read">Mark all read</button>' : ''}</div>
       ${notes.length ? `<div class="notes">${notes.map((n) => `
-        <a class="note ${n.read_at ? '' : 'unread'}" href="${n.auction_id ? `#/a/${n.auction_id}` : '#/me'}">
+        <a class="note ${n.read_at ? '' : 'unread'}" href="${n.auction_id ? `#/a/${n.auction_id}` : '#/alerts'}">
           <b>${esc(n.title)}</b><span class="muted small">${esc(n.body || '')}</span><span class="muted tiny">${when(n.created_at)}</span></a>`).join('')}</div>`
         : '<p class="muted">No alerts yet.</p>'}
     </div>
@@ -1049,6 +1112,21 @@ async function viewMe() {
         ? '<p>In Safari, tap the <b>Share</b> button, then <b>Add to Home Screen</b>. Open the app from your home screen to get phone alerts.</p>'
         : '<p>In Chrome, open the <b>⋮</b> menu and tap <b>Add to Home screen</b> (or <b>Install app</b>).</p>'}
     </div>`}
+  `;
+}
+
+// ======================================================================
+// SETTINGS: my account for everyone, plus the commissioner's tools for Cole
+// ======================================================================
+async function viewSettings(tab) {
+  if (S.me.is_commissioner) return viewCommish(tab || 'review');
+  app.innerHTML = '<div class="dtoolbar"><h1 class="ltitle">Settings</h1></div><div id="cbody"></div>';
+  cAccount(document.getElementById('cbody'));
+}
+
+async function cAccount(body) {
+  const me = S.me;
+  body.innerHTML = `
     <form class="card" id="profileForm">
       <h3>My account</h3>
       <p class="muted small">${esc(S.myTeam?.name || '')} · ${esc(me.email)}</p>
@@ -1081,17 +1159,16 @@ const teamSelect = (val, attrs = '') => `<select class="nflsel" ${attrs}>
 const likeSafe = (s) => s.replace(/[%_,()]/g, ' ').trim();
 
 async function viewCommish(tab) {
-  if (!S.me.is_commissioner) {
-    app.innerHTML = '<div class="nicetry">Nice Try...</div>';
-    return;
-  }
-  const tabs = [['review', 'Review'], ['nominate', 'Nominate'], ['players', 'Players'], ['trades', 'Moves'], ['sleeper', 'Sleeper'], ['owners', 'Teams & Owners'], ['rules', 'Rules'], ['export', 'Export']];
+  const left = leftScreen();
+  const tabs = [['review', 'Review'], ['nominate', 'Nominate'], ['players', 'Players'], ['trades', 'Moves'], ['sleeper', 'Sleeper'], ['owners', 'Teams & Owners'], ['rules', 'Rules'], ['export', 'Export'], ['account', 'My Account']];
   app.innerHTML = `
-    <div class="subtabs">${tabs.map(([k, l]) => `<a href="#/commish/${k}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div>
+    <div class="dtoolbar"><h1 class="ltitle">Commish Settings</h1></div>
+    <div class="subtabs">${tabs.map(([k, l]) => `<a href="#/settings/${k}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div>
     <div id="cbody"><p class="empty">Loading…</p></div>`;
   const body = document.getElementById('cbody');
-  const views = { review: cReview, nominate: cNominate, owners: cOwners, players: cPlayers, trades: cTrades, sleeper: cSleeper, rules: cRules, export: cExport };
+  const views = { review: cReview, nominate: cNominate, owners: cOwners, players: cPlayers, trades: cTrades, sleeper: cSleeper, rules: cRules, export: cExport, account: cAccount };
   await loadLeague();
+  if (left()) return;
   await (views[tab] || cReview)(body);
 }
 
@@ -1903,7 +1980,7 @@ const actions = {
     const { error } = await sb.from('notifications').update({ read_at: new Date().toISOString() }).is('read_at', null);
     if (error) throw error;
     await loadUnread();
-    viewMe();
+    viewAlerts();
   },
   'void-bid': async ({ id }) => {
     if (!confirm('Remove this bid? The next-highest bid becomes the high bid. The clock is not changed.')) return;
