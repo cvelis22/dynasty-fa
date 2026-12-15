@@ -1,7 +1,7 @@
 {
-  "name": "Dynasty Free Agency",
-  "short_name": "FA Auction",
-  "description": "Dynasty league free agency slow auction",
+  "name": "The Aqua Sox Dynasty",
+  "short_name": "Aqua Sox",
+  "description": "Home of The Aqua Sox Dynasty league",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

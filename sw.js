@@ -1,6 +1,6 @@
 // Service worker: makes the site installable, and will receive push alerts.
 // when the files below change, bump the cache name here and the ?v= numbers in index.html and app.js
-const CACHE = 'fa-auction-v23';
+const CACHE = 'fa-auction-v24';
 const SHELL = ['./', 'index.html', 'styles.css?v=22', 'app.js?v=23', 'sleeper.js', 'config.js?v=23', 'icons.js?v=22', 'manifest.json', 'icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
