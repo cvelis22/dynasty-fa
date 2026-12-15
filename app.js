@@ -1384,17 +1384,17 @@ async function viewTrophies() {
       </div>
       <div class="dtoolbar"><h2 class="awhead">Trophy case</h2>${S.me.is_commissioner ? '<a class="accent small" href="#/settings/awards">Enter winners →</a>' : ''}</div>
       <div class="tcase">${SHELVES.map((keys) => `<div class="shelf">${keys.map(award).join('')}</div>`).join('')}</div>
-      <h2 class="awhead">${st?.done ? 'Final standings' : 'Standings'}</h2>
-      ${st ? `<table class="capboard standings">
-        <thead><tr><th>Team</th><th>W-L</th><th>PF</th><th>PA</th><th>Spent</th></tr></thead>
-        ${GROUPS.map(([g, label]) => { const list = st.rows.map((x, i) => [x, i]).filter(([x]) => x.group === g); return list.length ? `<tbody class="g-${g}"><tr class="grp"><th colspan="5">${label}</th></tr>${list.map(([x, i]) => standRow(x, i)).join('')}</tbody>` : ''; }).join('')}
-      </table>` : `<p class="muted">${err ? `Couldn't load the standings. ${esc(err)}` : 'Loading from Sleeper…'}</p>`}
       <h2 class="awhead">Champions</h2>
       <div class="wall">${[...seasons].reverse().map((y) => {
         const c = champion(y, all);
         const r = all[y]?.rows.find((x) => byRoster[x.roster_id] === c.id);
         return `<div class="banner ${c.name ? 'won' : ''}"><span>${y}</span>${ICONS.trophy}<b>${esc(c.name || 'To be decided')}</b>${c.name && r ? `<small>${r.w}-${r.l}${r.t ? `-${r.t}` : ''}</small>` : ''}</div>`;
-      }).join('')}</div>`;
+      }).join('')}</div>
+      <h2 class="awhead">${st?.done ? 'Final standings' : 'Standings'}</h2>
+      ${st ? `<table class="capboard standings">
+        <thead><tr><th>Team</th><th>W-L</th><th>PF</th><th>PA</th><th>Spent</th></tr></thead>
+        ${GROUPS.map(([g, label]) => { const list = st.rows.map((x, i) => [x, i]).filter(([x]) => x.group === g); return list.length ? `<tbody class="g-${g}"><tr class="grp"><th colspan="5">${label}</th></tr>${list.map(([x, i]) => standRow(x, i)).join('')}</tbody>` : ''; }).join('')}
+      </table>` : `<p class="muted">${err ? `Couldn't load the standings. ${esc(err)}` : 'Loading from Sleeper…'}</p>`}`;
   };
   draw({});
   let err = null;

@@ -1,7 +1,7 @@
 // Service worker: makes the site installable, and will receive push alerts.
 // when the files below change, bump the cache name here and the ?v= numbers in index.html and app.js
-const CACHE = 'fa-auction-v30';
-const SHELL = ['./', 'index.html', 'styles.css?v=30', 'app.js?v=30', 'sleeper.js?v=30', 'rookies.js?v=26', 'config.js?v=23', 'icons.js?v=28', 'trophies.js?v=30', 'manifest.json', 'icons/icon-192.png'];
+const CACHE = 'fa-auction-v31';
+const SHELL = ['./', 'index.html', 'styles.css?v=31', 'app.js?v=31', 'sleeper.js?v=30', 'rookies.js?v=26', 'config.js?v=23', 'icons.js?v=28', 'trophies.js?v=30', 'manifest.json', 'icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).catch(() => {}));

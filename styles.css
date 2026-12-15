@@ -716,6 +716,7 @@ button.sresult:hover { border-color: var(--accent); }
   .niche .thead img { height: 84px; }
   .awname { font-size: .78rem; } .award small { font-size: .72rem; } .award b { font-size: .96rem; }
 }
+@media (min-width: 640px) { .standings { table-layout: fixed; } .standings thead th:first-child { width: 32%; } }
 .standings .grp th { padding: 10px 4px 4px; text-align: left; font-size: .7rem; font-weight: 900; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
 .standings .g-playoff .grp th { color: #ffd24a; }
 .standings thead th { font-size: .68rem; text-transform: uppercase; letter-spacing: .04em; color: var(--text2); }
