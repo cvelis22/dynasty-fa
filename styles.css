@@ -452,3 +452,25 @@ button.sresult:hover { border-color: var(--accent); }
 .peside { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .peside .pestatus { margin: 0; }
 .filebtn { display: inline-flex; align-items: center; cursor: pointer; border: 1px solid var(--line2); border-radius: 999px; padding: 6px 12px; font-weight: 800; font-size: .8rem; }
+
+/* trades, releases and the cap-by-season table */
+.captable { width: 100%; border-collapse: collapse; font-size: .78rem; font-variant-numeric: tabular-nums; }
+.captable th, .captable td { padding: 6px 4px; text-align: right; border-bottom: 1px solid var(--line); }
+.captable th:first-child, .captable td:first-child { text-align: left; color: var(--text2); }
+.captable th { color: var(--muted); font-weight: 600; }
+.captable td small { display: block; color: var(--muted); font-size: .68rem; }
+.captable td.neg, p.neg { color: var(--hot); }
+.captable .tot td { font-weight: 800; border-bottom: 0; color: var(--text); }
+.capcard { margin-top: 14px; }
+.tradebox { border-top: 1px solid var(--line); padding: 10px 0; }
+.tradebox p { margin: 4px 0; }
+.tradecols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 10px 0; }
+.tradecols > div { min-width: 0; }
+.tradecols .check { font-size: .78rem; align-items: flex-start; }
+.cashhead { margin: 10px 0 4px; font-weight: 700; }
+.cashrow { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.cashrow label { margin: 0; min-width: 0; }
+.cashrow input { width: 100%; min-width: 0; padding-left: 8px; padding-right: 4px; }
+#tradeForm h3, #tradeForm #tradePreview { margin-top: 14px; }
+#tradeForm #tradePreview { margin-bottom: 14px; }
+.tradecols .check input { flex: none; }

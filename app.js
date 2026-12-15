@@ -1,6 +1,7 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { SUPABASE_URL, SUPABASE_KEY, LEAGUE_NAME, MONEY } from './config.js';
 import { ICONS, SILHOUETTE } from './icons.js';
+import { fetchSleeper, compareSleeper, fetchMoves, findPickups, readTrade, tradeImpact, releaseCost } from './sleeper.js';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const app = document.getElementById('app');
@@ -811,9 +812,10 @@ async function viewDepth(teamId) {
   const t = S.teams[teamId] || S.myTeam;
   if (!t) { app.innerHTML = '<p class="empty">Team not found.</p>'; return; }
   const s = S.settings;
-  const [contracts, picks] = await Promise.all([
+  const [contracts, picks, capYears] = await Promise.all([
     q(sb.from('contracts').select('*,player:players(name,position,nfl_team,age,sleeper_id)').eq('team_id', t.id)),
     q(sb.from('draft_picks').select('*').eq('team_id', t.id).eq('draft_year', s.season)),
+    q(sb.from('team_cap_years').select('*').eq('team_id', t.id).order('season')),
   ]);
   if (activeTab !== 'depth') return;
   const cap = S.caps[t.id];
@@ -852,6 +854,16 @@ async function viewDepth(teamId) {
     <div class="tcols">
       ${column('STARTERS', rows.slice(0, nStart))}
       ${column('BENCH', rows.slice(nStart))}
+    </div>
+    <div class="card capcard">
+      <h3>Cap by season</h3>
+      <table class="captable">
+        <tr><th></th>${capYears.map((y) => `<th>${y.season}</th>`).join('')}</tr>
+        <tr><td>Salaries + picks</td>${capYears.map((y) => `<td>${money(y.salaries)}</td>`).join('')}</tr>
+        <tr><td>Received cap</td>${capYears.map((y) => `<td>${Number(y.received) ? money(-y.received) : '—'}</td>`).join('')}</tr>
+        <tr><td>Dead cap</td>${capYears.map((y) => `<td>${Number(y.dead) ? money(y.dead) : '—'}</td>`).join('')}</tr>
+        <tr class="tot"><td>Cap number</td>${capYears.map((y) => `<td>${money(y.total)}</td>`).join('')}</tr>
+      </table>
     </div>`;
   document.getElementById('depthTeam').onchange = (e) => { location.hash = `#/depth/${e.target.value}`; };
 }
@@ -1073,12 +1085,12 @@ async function viewCommish(tab) {
     app.innerHTML = '<div class="nicetry">Nice Try...</div>';
     return;
   }
-  const tabs = [['review', 'Review'], ['nominate', 'Nominate'], ['players', 'Players'], ['owners', 'Teams & Owners'], ['rules', 'Rules'], ['export', 'Export']];
+  const tabs = [['review', 'Review'], ['nominate', 'Nominate'], ['players', 'Players'], ['trades', 'Moves'], ['sleeper', 'Sleeper'], ['owners', 'Teams & Owners'], ['rules', 'Rules'], ['export', 'Export']];
   app.innerHTML = `
     <div class="subtabs">${tabs.map(([k, l]) => `<a href="#/commish/${k}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div>
     <div id="cbody"><p class="empty">Loading…</p></div>`;
   const body = document.getElementById('cbody');
-  const views = { review: cReview, nominate: cNominate, owners: cOwners, players: cPlayers, rules: cRules, export: cExport };
+  const views = { review: cReview, nominate: cNominate, owners: cOwners, players: cPlayers, trades: cTrades, sleeper: cSleeper, rules: cRules, export: cExport };
   await loadLeague();
   await (views[tab] || cReview)(body);
 }
@@ -1356,7 +1368,7 @@ async function cOwners(body) {
             ${o.id !== S.me.id ? `<button type="button" class="danger tiny" data-action="release-team" data-id="${t.id}">Unlink login</button>` : '<span class="muted small">You (commissioner)</span>'}
           </div>` : '<p class="muted small">Nobody has claimed this team yet.</p>'}
         <p class="small" style="margin-top:12px">Cap number <b>${money(c.cap_hit)}</b> · Max offer <b class="accent">${money(c.max_offer)}</b> · Roster <b>${filled(c)}/${c.roster_size ?? '—'}</b></p>
-        <label>Dead / received cap<input name="cap_adjust" type="number" step="any" value="${esc(t.cap_adjust)}"></label>
+        <label>Extra cap this season (+/-)<input name="cap_adjust" type="number" step="any" value="${esc(t.cap_adjust)}"></label>
         <button class="ghost">Save</button>
       </form>`;
     }).join('')}
@@ -1372,6 +1384,384 @@ async function cOwners(body) {
       cOwners(body);
     };
   });
+}
+
+// confirm the dead cap, then release
+async function releaseContract(c) {
+  if (!c) return false;
+  const first = Math.max(c.start_year, S.settings.season);
+  const last = c.start_year + c.years - 1;
+  const cost = releaseCost(c.annual_amount, last - first + 1);
+  const years = first === last ? `${first}` : `each season from ${first} to ${last}`;
+  if (!confirm(`Release ${c.player.name} (${contractText(c)}) from ${teamName(c.team_id)}?\n\n${cost ? `Dead cap: ${money(cost)} in ${years}.` : 'No dead cap (minimum contract).'}`)) return false;
+  const { error } = await sb.rpc('release_player', { p_contract_id: c.id });
+  if (error) { toast(errMsg(error), 'bad'); return false; }
+  toast(`${c.player.name} released.`, 'good');
+  return true;
+}
+
+// Moves: Sleeper trades, drops and pickups to approve, moves entered by hand, and the history with Undo.
+async function cTrades(body) {
+  const s = S.settings;
+  const seasons = range(s.season, s.season + 4);
+  const [contracts, picks, capYears, history] = await Promise.all([
+    q(sb.from('contracts').select('id,team_id,years,annual_amount,start_year,signed_at,player:players(id,name,position,nfl_team,sleeper_id)')),
+    q(sb.from('draft_picks').select('*')),
+    q(sb.from('team_cap_years').select('*')),
+    q(sb.from('transactions').select('*').order('created_at', { ascending: false }).limit(50)),
+  ]);
+  const live = contracts.filter((c) => c.start_year + c.years - 1 >= s.season);
+  const teams = Object.values(S.teams).sort((a, b) => a.sort_order - b.sort_order);
+  const since = new Date(s.trades_since).getTime();
+  let trades = [], pickups = [], dropped = [], sleeperError = '', clearDays = 2, inSeason = false;
+  try {
+    const [sl, moves, done, rel] = await Promise.all([
+      fetchSleeper(s.sleeper_league_id), fetchMoves(s.sleeper_league_id),
+      q(sb.from('transactions').select('sleeper_transaction_id').not('sleeper_transaction_id', 'is', null)),
+      q(sb.from('transactions').select('details').eq('kind', 'release')),
+    ]);
+    const recorded = new Set(done.map((x) => x.sleeper_transaction_id));
+    const relIds = new Set(rel.map((x) => x.details[0]?.contract?.player_id).filter(Boolean));
+    const relPlayers = relIds.size ? await q(sb.from('players').select('sleeper_id').in('id', [...relIds])) : [];
+    clearDays = sl.league.settings?.waiver_clear_days ?? 2;
+    inSeason = Number(sl.league.season) === s.season; // new $1/1yr deals only count once Sleeper is on the app's season
+    trades = moves.filter((t) => t.type === 'trade' && t.status_updated >= since && !recorded.has(t.transaction_id));
+    const found = findPickups({
+      moves, teams, contracts: live, recorded, since, clearDays, inSeason,
+      released: new Set(relPlayers.map((p) => p.sleeper_id)),
+    });
+    pickups = found.pickups;
+    const rostered = new Set(sl.rosters.flatMap((x) => x.players || []));
+    dropped = live.filter((c) => c.player.sleeper_id && !rostered.has(c.player.sleeper_id))
+      .map((c) => ({ c, drop: found.lastDrop.get(c.player.sleeper_id) }));
+  } catch (e) { sleeperError = errMsg(e); }
+  if (!document.body.contains(body)) return;
+
+  const read = trades.map((tx) => ({ tx, ...readTrade(tx, { teams, contracts: live, picks }) }));
+  const unknownIds = [...read.flatMap((t) => t.unknown.map((u) => u.sleeper_id).filter(Boolean)), ...pickups.filter((x) => !x.contract).map((x) => x.sleeper_id)];
+  const names = unknownIds.length ? Object.fromEntries((await q(sb.from('nfl_players').select('sleeper_id,name').in('sleeper_id', unknownIds))).map((p) => [p.sleeper_id, p.name])) : {};
+
+  const itemText = (i) => (i.type === 'player' ? `${esc(i.contract.player.name)} <span class="muted">${contractText(i.contract)}</span>` : esc(pickName(i.pick)));
+  const unknownText = (u) => `${esc(u.label || names[u.sleeper_id] || `Sleeper player ${u.sleeper_id}`)} <span class="muted">(${u.label ? 'not in the app' : pickups.some((x) => x.sleeper_id === u.sleeper_id) ? 'approve the pickup first' : `no ${s.season} contract`})</span>`;
+  const gets = (t) => t.teamIds.map((id) => `
+    <p class="small"><b>${esc(teamName(id))}</b> gets: ${[
+      ...[...t.items, ...t.done].filter((i) => i.to === id).map(itemText),
+      ...t.unknown.filter((u) => u.to === id).map(unknownText),
+    ].join(', ') || 'nothing listed'}</p>`).join('');
+  const pickupName = (x) => esc(x.contract?.player.name || names[x.sleeper_id] || `Sleeper player ${x.sleeper_id}`);
+  const plain = pickups.filter((x) => !x.hasDeal);
+  const yearsLeft = (c) => c.start_year + c.years - Math.max(c.start_year, s.season);
+  const isFree = (c) => releaseCost(c.annual_amount, yearsLeft(c)) === 0;
+  const costText = (c) => (isFree(c) ? 'no dead cap' : `${money(releaseCost(c.annual_amount, yearsLeft(c)))} dead × ${yearsLeft(c)} yr`);
+  const clearsAt = (d) => d.at + clearDays * 86400e3;
+  const dealPickup = (x, n) => {
+    const old = x.contract ? `${esc(teamName(x.contract.team_id))}, ${contractText(x.contract)}` : 'released here';
+    const how = x.onWaivers ? 'Claimed before clearing waivers' : x.tx.type === 'commissioner' ? 'Added by the commissioner in Sleeper' : 'Picked up after clearing waivers';
+    const inherit = `<button class="${x.onWaivers ? 'primary' : 'ghost'}" type="button" data-action="pickup-inherit" data-n="${n}">Inherit contract</button>`;
+    const clear = `<button class="${!x.onWaivers && x.tx.type !== 'commissioner' ? 'primary' : 'ghost'}" type="button" data-action="pickup-clear" data-n="${n}">Cleared waivers</button>`;
+    return `<div class="tradebox">
+      <p class="muted small">${when(x.tx.status_updated)}</p>
+      <p class="small"><b>${esc(teamName(x.team_id))}</b> picked up ${pickupName(x)} <span class="muted">(${old})</span></p>
+      <p class="muted small">${how}${x.drop ? `. Dropped ${when(x.drop.at)} by ${esc(teamName(x.drop.team_id))}` : ''}.</p>
+      <div class="btnrow">${x.onWaivers ? inherit + clear : clear + inherit}</div>
+    </div>`;
+  };
+  const logText = (d) => {
+    if (d.type === 'pickup') return `${esc(teamName(d.to))} signed ${esc(d.name)} (${dealText(d.annual, d.years)})`;
+    if (d.claim) return `${esc(teamName(d.to))} claimed ${esc(d.name)} from ${esc(teamName(d.from))} and inherited ${dealText(d.annual, d.years)}`;
+    if (d.type === 'cash') return `${esc(teamName(d.from))} → ${esc(teamName(d.to))}: ${money(d.amount)} cash (${d.season})`;
+    if (d.type === 'release') return `${esc(teamName(d.from))} released ${esc(d.name)} (${dealText(d.annual, d.years)}). ${d.dead ? `Dead cap ${money(d.dead)}, ${d.first_season === d.last_season ? d.first_season : `${d.first_season}–${d.last_season}`}` : 'No dead cap'}`;
+    return `${esc(teamName(d.from))} → ${esc(teamName(d.to))}: ${d.type === 'pick' ? esc(pickName(d)) : `${esc(d.name)} ${dealText(d.annual, d.years)}`}`;
+  };
+  const teamOptions = (val) => teams.map((t) => `<option value="${t.id}" ${t.id === val ? 'selected' : ''}>${esc(t.name)}</option>`).join('');
+
+  const drawList = () => {
+    body.innerHTML = `
+      <div class="card">
+        <div class="top"><h3>New Sleeper trades <span class="count">${read.length}</span></h3><button class="ghost tiny" type="button" data-action="trades-refresh">Refresh</button></div>
+        ${sleeperError ? `<p class="small">${esc(sleeperError)}</p>` : read.length ? '' : '<p class="muted small">No trades waiting.</p>'}
+        ${read.map((t, n) => `
+          <div class="tradebox">
+            <p class="muted small">${when(t.tx.status_updated)}</p>
+            ${gets(t)}
+            <div class="btnrow"><button class="primary" type="button" data-action="trade-open" data-n="${n}">Add cash + approve</button>
+            <button class="ghost" type="button" data-action="trade-skip" data-n="${n}">Already handled</button></div>
+          </div>`).join('')}
+      </div>
+      ${sleeperError ? '' : `
+      <div class="card">
+        <h3>Dropped in Sleeper <span class="count">${dropped.length}</span></h3>
+        ${dropped.length ? '' : '<p class="muted small">Nobody under contract has been dropped.</p>'}
+        ${dropped.map(({ c, drop }) => `
+          <div class="tradebox">
+            <p class="small"><b>${esc(teamName(c.team_id))}</b> dropped ${esc(c.player.name)} <span class="muted">${contractText(c)}, ${costText(c)}</span></p>
+            <p class="muted small">${drop ? (clearsAt(drop) > nowMs() ? `On waivers until ${when(clearsAt(drop))}. Until then a claim takes over the contract.` : `Cleared waivers ${when(clearsAt(drop))}.`) : 'Not on any Sleeper roster.'}</p>
+            <div class="btnrow"><button class="${drop && clearsAt(drop) > nowMs() ? 'ghost' : 'primary'}" type="button" data-action="release" data-id="${c.id}">Release</button></div>
+          </div>`).join('')}
+        ${dropped.filter((x) => isFree(x.c)).length > 1 ? `<button class="ghost" type="button" data-action="release-free">Release all ${dropped.filter((x) => isFree(x.c)).length} minimum deals</button>` : ''}
+      </div>
+      <div class="card">
+        <h3>Pickups <span class="count">${pickups.length}</span></h3>
+        ${pickups.length ? '' : '<p class="muted small">No pickups waiting.</p>'}
+        ${inSeason ? '' : `<p class="muted small">Sleeper is still on an earlier season, so new $1/1yr pickups aren't added to ${s.season}. Pickups of players under contract still show here.</p>`}
+        ${pickups.map((x, n) => (x.hasDeal ? dealPickup(x, n) : '')).join('')}
+        ${plain.length ? `<div class="tradebox">${plain.map((x) => `<p class="small"><b>${esc(teamName(x.team_id))}</b> picked up ${pickupName(x)} <span class="muted">$1/1yr</span></p>`).join('')}
+          <button class="primary" type="button" data-action="pickup-all">Add ${plain.length === 1 ? 'this $1/1yr deal' : `all ${plain.length} at $1/1yr`}</button></div>` : ''}
+      </div>`}
+      <div class="card">
+        <h3>Enter it yourself</h3>
+        <div class="btnrow"><button class="ghost" type="button" data-action="trade-new">Trade or cash deal</button><button class="ghost" type="button" data-action="release-open">Release a player</button></div>
+      </div>
+      <div class="card">
+        <h3>History</h3>
+        ${history.length ? history.map((h) => `
+          <div class="tradebox">
+            <div class="top"><span class="muted small">${{ trade: 'Trade', release: 'Release', pickup: 'Pickup' }[h.kind]} · ${when(h.happened_at)}</span><button class="ghost tiny" type="button" data-action="tx-undo" data-id="${h.id}">Undo</button></div>
+            ${h.details.length ? h.details.map((d) => `<p class="small">${logText(d)}</p>`).join('') : `<p class="small">${h.kind === 'trade' ? 'Sleeper trade marked as already handled.' : 'Player cleared waivers before this pickup.'}</p>`}
+            ${h.note ? `<p class="muted small">${esc(h.note)}</p>` : ''}
+          </div>`).join('') : '<p class="muted small">Trades, releases and pickups will show up here.</p>'}
+      </div>`;
+  };
+
+  // the trade form: fixed items for a Sleeper trade, checkboxes for one entered by hand
+  const openForm = (t) => {
+    const manual = !t;
+    let ids = manual ? [teams[0].id, teams[1].id] : t.teamIds;
+    const formItems = () => {
+      const items = manual ? [] : [...t.items];
+      if (manual) {
+        body.querySelectorAll('[data-asset]:checked').forEach((el) => {
+          const [type, id] = el.dataset.asset.split(':');
+          const from = Number(el.dataset.from), to = ids.find((x) => x !== from);
+          items.push(type === 'player' ? { type, contract: live.find((c) => c.id === Number(id)), from, to } : { type, pick: picks.find((k) => k.id === Number(id)), from, to });
+        });
+      }
+      body.querySelectorAll('[data-cash]').forEach((el) => {
+        const amount = Number(el.value || 0);
+        if (amount > 0) items.push({ type: 'cash', season: Number(el.dataset.season), amount, from: Number(el.dataset.from), to: Number(el.dataset.to) });
+      });
+      return items;
+    };
+    const drawPreview = () => {
+      const impact = tradeImpact(formItems(), seasons);
+      let over = [];
+      const rows = ids.map((id) => {
+        const cells = seasons.map((y) => {
+          const before = Number(capYears.find((c) => c.team_id === id && c.season === y)?.total || 0);
+          const d = impact[id]?.[y] || { total: 0, min: 0 };
+          const after = before + d.total;
+          const isOver = y === s.season && Number(S.caps[id].counted_cap) + d.total - d.min > Number(s.salary_cap);
+          if (isOver) over.push(teamName(id));
+          return `<td class="${isOver ? 'neg' : ''}">${money(after)}${d.total ? `<small>${d.total > 0 ? '+' : '−'}${num(Math.abs(d.total))}</small>` : ''}</td>`;
+        });
+        return `<tr><td>${esc(teamName(id))}</td>${cells.join('')}</tr>`;
+      });
+      body.querySelector('#tradePreview').innerHTML = `
+        <table class="captable"><tr><th></th>${seasons.map((y) => `<th>${y}</th>`).join('')}</tr>${rows.join('')}</table>
+        ${over.length ? `<p class="small neg">${esc(over.join(' and '))} would be over the ${money(s.salary_cap)} cap for ${s.season}.</p>` : ''}`;
+    };
+    const assets = (id) => `
+      <div><b class="small">${esc(teamName(id))} sends</b>
+        ${live.filter((c) => c.team_id === id).sort((a, b) => b.annual_amount - a.annual_amount).map((c) => `<label class="check"><input type="checkbox" data-asset="player:${c.id}" data-from="${id}"> <span>${esc(c.player.name)} <span class="muted">${contractText(c)}</span></span></label>`).join('')}
+        ${picks.filter((k) => k.team_id === id).sort((a, b) => a.draft_year - b.draft_year || a.round - b.round).map((k) => `<label class="check"><input type="checkbox" data-asset="pick:${k.id}" data-from="${id}"> <span>${esc(pickName(k))}</span></label>`).join('')}
+      </div>`;
+    const drawForm = () => {
+      const pairs = ids.flatMap((a) => ids.filter((b) => b !== a).map((b) => [a, b]));
+      body.innerHTML = `
+        <form class="card" id="tradeForm">
+          <div class="top"><h3>${manual ? 'New trade' : 'Sleeper trade'}</h3><button class="ghost tiny" type="button" data-action="trade-back">Back</button></div>
+          ${manual ? `<div class="row2"><label>Team 1<select data-team="0">${teamOptions(ids[0])}</select></label><label>Team 2<select data-team="1">${teamOptions(ids[1])}</select></label></div>
+            <div class="tradecols">${ids.map(assets).join('')}</div>` : `${gets(t)}
+            ${t.done.length ? `<p class="muted small">Already with the new team here: ${t.done.map(itemText).join(', ')}</p>` : ''}
+            ${t.unknown.length ? `<p class="muted small">Nothing to move here: ${t.unknown.map(unknownText).join(', ')}</p>` : ''}`}
+          <h3>Cash considerations</h3>
+          <p class="muted small">Cash is dead cap for the team sending it and extra room for the team getting it.</p>
+          ${pairs.map(([a, b]) => `
+            <p class="small cashhead">${esc(teamName(a))} sends ${esc(teamName(b))}</p>
+            <div class="cashrow">${seasons.map((y) => `<label>${y}<input type="number" inputmode="numeric" min="0" step="1" placeholder="0" data-cash data-season="${y}" data-from="${a}" data-to="${b}"></label>`).join('')}</div>`).join('')}
+          <h3>Cap after the trade</h3>
+          <div id="tradePreview"></div>
+          <label>Note (optional)<input name="note" maxlength="200"></label>
+          <button class="primary">Approve trade</button>
+        </form>`;
+      const form = body.querySelector('#tradeForm');
+      form.oninput = drawPreview;
+      form.onchange = (e) => {
+        const k = e.target.dataset.team;
+        if (k === undefined) return;
+        const next = Number(e.target.value), other = 1 - Number(k);
+        if (next === ids[other]) ids = [ids[1], ids[0]]; else ids[Number(k)] = next;
+        drawForm();
+      };
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const items = formItems();
+        if (!items.length) return toast('Pick at least one player, pick or cash amount.', 'bad');
+        const btn = form.querySelector('button.primary');
+        btn.disabled = true;
+        const { error } = await sb.rpc('record_trade', {
+          p_items: items.map((i) => (i.type === 'cash' ? i : { type: i.type, from: i.from, to: i.to, ...(i.type === 'player' ? { contract_id: i.contract.id } : { pick_id: i.pick.id }) })),
+          p_sleeper_id: manual ? null : t.tx.transaction_id,
+          p_happened_at: new Date(manual ? nowMs() : t.tx.status_updated).toISOString(),
+          p_note: form.note.value || null,
+        });
+        if (error) { btn.disabled = false; return toast(errMsg(error), 'bad'); }
+        toast('Trade recorded. Contracts and caps are updated.', 'good');
+        reload();
+      };
+      drawPreview();
+      window.scrollTo(0, 0);
+    };
+    drawForm();
+  };
+
+  const openRelease = () => {
+    let team = teams[0].id;
+    const draw = () => {
+      body.innerHTML = `
+        <div class="card">
+          <div class="top"><h3>Release a player</h3><button class="ghost tiny" type="button" data-action="trade-back">Back</button></div>
+          <p class="muted small">$1/1yr deals are free to release. Anything else leaves 75% of the salary, to the nearest dollar, as dead cap each season left.</p>
+          <label>Team<select id="relTeam">${teamOptions(team)}</select></label>
+          <div class="sresults">${live.filter((c) => c.team_id === team).sort((a, b) => b.annual_amount - a.annual_amount).map((c) => {
+            const left = c.start_year + c.years - Math.max(c.start_year, s.season);
+            const cost = releaseCost(c.annual_amount, left);
+            return `<div class="sresult"><span class="sname"><b>${esc(c.player.name)}</b><span class="prow">${pos(c.player.position)}<span class="pmeta">${contractText(c)}</span></span></span>
+              <span class="ssub">${cost ? `${money(cost)} dead × ${left} yr` : 'No dead cap'}</span>
+              <button class="ghost tiny" type="button" data-action="release" data-id="${c.id}">Release</button></div>`;
+          }).join('')}</div>
+        </div>`;
+      body.querySelector('#relTeam').onchange = (e) => { team = Number(e.target.value); draw(); };
+    };
+    draw();
+  };
+
+  const reload = async () => { await loadLeague(); if (document.body.contains(body)) await cTrades(body); };
+  const recordPickup = (x, inherit) => sb.rpc('record_pickup', {
+    p_sleeper_player_id: x.sleeper_id, p_team_id: x.team_id, p_sleeper_id: x.tx.transaction_id,
+    p_happened_at: new Date(x.tx.status_updated).toISOString(), p_inherit: inherit, p_sign: !inherit && inSeason,
+  });
+  actions.release = async ({ id }) => { if (await releaseContract(live.find((c) => String(c.id) === id))) reload(); };
+  actions['release-free'] = async () => {
+    const list = dropped.filter((x) => isFree(x.c)).map((x) => x.c);
+    if (!confirm(`Release ${list.length} minimum deals with no dead cap?\n\n${list.map((c) => c.player.name).join(', ')}`)) return;
+    for (const c of list) {
+      const { error } = await sb.rpc('release_player', { p_contract_id: c.id });
+      if (error) { toast(`${c.player.name}: ${errMsg(error)}`, 'bad'); break; }
+    }
+    reload();
+  };
+  actions['pickup-inherit'] = async ({ n }) => {
+    const x = pickups[Number(n)];
+    if (!confirm(`${teamName(x.team_id)} takes over the full contract, and the old team owes no dead cap?`)) return;
+    const { error } = await recordPickup(x, true);
+    if (error) return toast(errMsg(error), 'bad');
+    toast('Contract moved.', 'good');
+    reload();
+  };
+  actions['pickup-clear'] = async ({ n }) => {
+    const x = pickups[Number(n)];
+    const c = x.contract;
+    if (!confirm(`${c ? `${teamName(c.team_id)} releases ${c.player.name}: ${costText(c)}.` : 'The earlier release stands.'}${inSeason ? `\n${teamName(x.team_id)} gets a new $1/1yr deal.` : ''}`)) return;
+    const { error } = await recordPickup(x, false);
+    if (error) return toast(errMsg(error), 'bad');
+    toast('Pickup recorded.', 'good');
+    reload();
+  };
+  actions['pickup-all'] = async (_d, btn) => {
+    btn.disabled = true;
+    for (const x of plain) {
+      const { error } = await recordPickup(x, false);
+      if (error) { toast(errMsg(error), 'bad'); break; }
+    }
+    reload();
+  };
+  actions['trades-refresh'] = reload;
+  actions['trade-back'] = drawList;
+  actions['trade-new'] = () => openForm(null);
+  actions['release-open'] = openRelease;
+  actions['trade-open'] = ({ n }) => openForm(read[Number(n)]);
+  actions['trade-skip'] = async ({ n }) => {
+    if (!confirm('Mark this trade as already handled? No contracts or caps will change.')) return;
+    const { tx } = read[Number(n)];
+    const { error } = await sb.rpc('record_trade', { p_items: [], p_sleeper_id: tx.transaction_id, p_happened_at: new Date(tx.status_updated).toISOString() });
+    if (error) return toast(errMsg(error), 'bad');
+    reload();
+  };
+  actions['tx-undo'] = async ({ id }) => {
+    if (!confirm('Undo this? Players, picks, cash and dead cap go back to how they were.')) return;
+    const { error } = await sb.rpc('undo_transaction', { p_id: Number(id) });
+    if (error) return toast(errMsg(error), 'bad');
+    toast('Undone.', 'good');
+    reload();
+  };
+  drawList();
+}
+
+// Sleeper vs. our contracts. Looks only: nothing here changes a contract, and Sleeper can't be written to.
+async function cSleeper(body) {
+  let busy = false;
+  const section = (title, hint, items) => `
+    <div class="card">
+      <h3>${title} <span class="count">${items.length}</span></h3>
+      <p class="muted small">${hint}</p>
+      ${items.length ? `<div class="sresults">${items.join('')}</div>` : ''}
+    </div>`;
+  const row = (p, sub, btn = '') => `
+    <div class="sresult">
+      <span class="thead">${headshot(p) ? `<img src="${headshot(p)}" alt="" loading="lazy" onerror="this.remove()">` : ''}</span>
+      <span class="sname"><b>${esc(p.name)}</b><span class="prow">${pos(p.position)}<span class="pmeta">${esc(p.nfl_team || 'FA')}</span></span></span>
+      <span class="ssub">${sub}</span>${btn}
+    </div>`;
+  const draw = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      const s = S.settings;
+      const [sl, contracts, picks] = await Promise.all([
+        fetchSleeper(s.sleeper_league_id),
+        q(sb.from('contracts').select('id,team_id,years,annual_amount,start_year,player:players(id,name,position,nfl_team,sleeper_id)')),
+        q(sb.from('draft_picks').select('id,team_id,draft_year,round,original_team')),
+      ]);
+      const r = compareSleeper({
+        teams: Object.values(S.teams), contracts: contracts.filter((c) => activeIn(c, s.season)), picks,
+        rosters: sl.rosters, traded: sl.traded,
+      });
+      actions.release = async ({ id }) => { if (await releaseContract(contracts.find((c) => String(c.id) === id))) draw(); };
+      const ids = r.uncontracted.map((u) => u.sleeper_id);
+      const cols = 'sleeper_id,name,position,nfl_team';
+      const [ours, nfl] = ids.length ? await Promise.all([
+        q(sb.from('players').select(cols).in('sleeper_id', ids)),
+        q(sb.from('nfl_players').select(cols).in('sleeper_id', ids)),
+      ]) : [[], []];
+      if (!document.body.contains(body)) return;
+      const known = Object.fromEntries([...nfl, ...ours].map((p) => [p.sleeper_id, p]));
+      const byTeam = (a, b) => (S.teams[a.team_id]?.sort_order ?? 99) - (S.teams[b.team_id]?.sort_order ?? 99);
+      const deals = (c) => `${esc(teamName(c.team_id))} · ${contractText(c)}`;
+      body.innerHTML = `
+        <div class="card">
+          <div class="top"><h3>${esc(sl.league.name)}</h3><button class="ghost tiny" type="button" data-action="sleeper-refresh">Refresh</button></div>
+          <p class="small">${r.matched.length} of ${r.matched.length + r.moved.length + r.unrostered.length} contracts (${s.season}) match the ${esc(sl.league.season)} Sleeper rosters.</p>
+          <p class="muted small">Checked ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. Updates every minute while this is open. Nothing here changes a contract.</p>
+        </div>
+        ${section('On a different team', 'Sleeper has these players on another team than their contract. Record the move in the Moves tab.', r.moved.map((m) => row(m.contract.player, `${deals(m.contract)}<br>Sleeper: ${esc(teamName(m.sleeperTeamId))}`)))}
+        ${section('Under contract, not on a Sleeper roster', 'No Sleeper team has these players. If one was dropped, release the contract here.', r.unrostered.map((c) => row(c.player, deals(c), `<button class="ghost tiny" type="button" data-action="release" data-id="${c.id}">Release</button>`)))}
+        ${section('Draft picks that disagree', 'Sleeper shows a different owner.', r.pickDiffs.map((d) => `<div class="sresult"><span class="sname"><b>${esc(pickName(d.pick))}</b></span><span class="ssub">${esc(teamName(d.pick.team_id))}<br>Sleeper: ${esc(teamName(d.sleeperTeamId))}</span></div>`))}
+        ${section(`No ${s.season} contract`, `On a Sleeper roster now, with no deal here for ${s.season}.`, r.uncontracted.sort(byTeam).map((u) => row(known[u.sleeper_id] || { name: `Sleeper player ${u.sleeper_id}`, sleeper_id: u.sleeper_id }, esc(teamName(u.team_id)))))}`;
+    } catch (e) {
+      // keep the last good result on screen if a later refresh fails
+      if (document.body.contains(body)) {
+        if (body.querySelector('[data-action="sleeper-refresh"]')) toast(errMsg(e), 'bad');
+        else body.innerHTML = `<div class="card error"><p>${esc(errMsg(e))}</p><button class="ghost" type="button" data-action="sleeper-refresh">Try again</button></div>`;
+      }
+    } finally { busy = false; }
+  };
+  actions['sleeper-refresh'] = draw;
+  await draw();
+  const timer = setInterval(() => {
+    if (!document.body.contains(body)) return clearInterval(timer);
+    if (document.visibilityState === 'visible') draw();
+  }, 60000);
 }
 
 async function cRules(body) {

@@ -1,6 +1,6 @@
 // Service worker: makes the site installable, and will receive push alerts.
-const CACHE = 'fa-auction-v17';
-const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'icons.js', 'manifest.json', 'icons/icon-192.png'];
+const CACHE = 'fa-auction-v21';
+const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'sleeper.js', 'config.js', 'icons.js', 'manifest.json', 'icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).catch(() => {}));
