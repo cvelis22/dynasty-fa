@@ -1027,7 +1027,7 @@ function depthHtml(contracts, allPicks) {
 // top of every League page
 const leagueHead = (sub) => `
     <div class="dtoolbar"><h1 class="ltitle">League</h1></div>
-    <div class="mtabs ltabs">${[['', 'DEPTH'], ['block', 'TRADE BLOCK'], ['salary', 'SALARIES'], ['trophies', 'TROPHIES']]
+    <div class="mtabs ltabs">${[['', 'DEPTH'], ['standings', 'STANDINGS'], ['block', 'TRADE BLOCK'], ['salary', 'SALARIES'], ['trophies', 'TROPHIES']]
     .map(([k, label]) => `<a href="#/league${k && `/${k}`}" class="${k === sub ? 'on' : ''}">${label}</a>`).join('')}</div>`;
 
 async function viewLeague() {
@@ -1296,7 +1296,7 @@ function salPlayersHtml(contracts) {
       </div>`).join('')}</div>` : '<p class="empty">No players match.</p>'}`;
 }
 
-// ---------- League: Trophy Room ----------
+// ---------- League: awards ----------
 // kind: who wins it. A player award also shows the winner's team.
 const AWARDS = [
   ['cup', 'Swetts Cup Winner', 'League champion', 'team'],
@@ -1314,95 +1314,205 @@ const AWARDS = [
   ['bench', 'Jamal Crawford Award', 'Best bench/flex option', 'player'],
   ['deal', "Mario's Best Deal in Town Award", 'Best value deal', 'player'],
 ].map(([key, name, sub, kind]) => ({ key, name, sub, kind }));
-// shelves of the trophy case (the Swetts Cup stands on its own above them)
-const SHELVES = [['coach', 'consolation', 'improved'], ['mvp', 'rookie', 'post_mvp', 'bench', 'deal'], ['qb', 'rb', 'wr', 'te', 'k']];
+// shelves of the trophy case, top to bottom
+const SHELVES = [['cup'], ['coach', 'consolation', 'improved'], ['mvp', 'rookie', 'post_mvp', 'bench', 'deal'], ['qb', 'rb', 'wr', 'te', 'k']];
 let trophySeason = null;
+let histSort = ['pct', -1]; // column, direction
 const nameKey = (n) => String(n || '').toLowerCase().replace(/[^a-z]/g, '');
 
-async function viewTrophies() {
-  const left = leftScreen();
+// what Standings and Trophies share: the seasons on file, and who won each one
+async function loadSeasons() {
   await Promise.all([loadLeague(), loadSettings()]);
   const [teams, awards, players] = await Promise.all([
     q(sb.from('season_teams').select('*')), q(sb.from('season_awards').select('*')), q(sb.from('players').select('name,position,sleeper_id')),
   ]);
-  if (left()) return;
-  const seasons = [...new Set(teams.map((t) => t.season))].sort((a, b) => b - a);
-  const season = seasons.includes(trophySeason) ? trophySeason : seasons[0];
-  if (!season) { app.innerHTML = `${leagueHead('trophies')}<p class="empty">No seasons yet.</p>`; return; }
-  const entered = Object.fromEntries(awards.filter((a) => a.season === season).map((a) => [a.award, a]));
-  const roster = teams.filter((t) => t.season === season);
   const byRoster = Object.fromEntries(Object.values(S.teams).map((t) => [t.sleeper_roster_id, t.id]));
-  const photo = (n) => headshot(players.find((p) => nameKey(p.name) === nameKey(n)));
   // what a team was called that season
   const nameIn = (y, id) => teams.find((t) => t.season === y && t.team_id === id)?.team_name || teamName(id);
-  const nameThen = (id) => nameIn(season, id);
-  // st: each season's standings from Sleeper, once they load
-  const champion = (y, st) => {
-    const a = awards.find((x) => x.season === y && x.award === 'cup');
-    const id = a?.winner_team_id || byRoster[st[y]?.champion];
-    return { id, name: id ? nameIn(y, id) : a?.winner_player };
+  return {
+    teams, awards, players, byRoster, nameIn,
+    seasons: [...new Set(teams.map((t) => t.season))].sort((a, b) => b - a),
+    // all: each season's standings from Sleeper, once they load
+    champion(y, all) {
+      const a = awards.find((x) => x.season === y && x.award === 'cup');
+      const id = a?.winner_team_id || byRoster[all[y]?.champion];
+      return { id, name: id ? nameIn(y, id) : a?.winner_player };
+    },
   };
+}
+async function loadStandings(seasons) {
+  let err = null;
+  const loaded = await Promise.all(seasons.map((y) => fetchSeason(S.settings.sleeper_league_id, y).then((data) => [y, seasonStandings(data)]).catch((e) => { err = errMsg(e); return null; })));
+  return [Object.fromEntries(loaded.filter(Boolean)), err];
+}
+const recordText = (x) => `${x.w}-${x.l}${x.t ? `-${x.t}` : ''}`;
+
+// ---------- League: Standings ----------
+async function viewStandings() {
+  const left = leftScreen();
+  const { teams, byRoster, nameIn, seasons, champion } = await loadSeasons();
+  if (left()) return;
+  const season = seasons[0];
+  if (!season) { app.innerHTML = `${leagueHead('standings')}<p class="empty">No seasons yet.</p>`; return; }
   const draw = (all, err) => {
     const st = all[season];
-    // the consolation winner comes from Sleeper unless the commissioner typed something else
-    const win = (key) => {
-      const a = entered[key];
-      if (a?.winner_team_id || a?.winner_player) return a;
-      return key === 'consolation' && st?.consolation ? { ...a, winner_team_id: byRoster[st.consolation] } : a;
-    };
-    const award = (key) => {
-      const w = AWARDS.find((x) => x.key === key);
-      const a = win(key);
-      const none = a?.winner_player === 'N/A';
-      const who = none ? 'Not awarded' : a?.winner_player || (a?.winner_team_id && nameThen(a.winner_team_id));
-      const pic = !none && a?.winner_player && photo(a.winner_player);
-      const second = [a?.runner_player, a?.runner_team_id && nameThen(a.runner_team_id)].filter((x) => x && x !== 'N/A').join(', ');
-      return `
-        <div class="award ${who && !none ? 'won' : ''}">
-          <div class="niche ${pic ? 'pic' : ''}">${TROPHIES[key]}${pic ? `<span class="thead"><img src="${pic}" alt="" loading="lazy" onerror="this.parentNode.remove()"></span>` : ''}</div>
-          <span class="awname">${esc(w.name)}</span>${w.sub ? `<small>${esc(w.sub)}</small>` : ''}
-          <b>${esc(who || 'To be decided')}</b>
-          ${a?.winner_player && !none && a.winner_team_id ? `<small>${esc(nameThen(a.winner_team_id))}</small>` : ''}
-          ${second ? `<small class="second">Runner-up: ${esc(second)}</small>` : ''}
-        </div>`;
-    };
     const champ = champion(season, all);
     const standRow = (x, i) => {
       const id = byRoster[x.roster_id];
-      const t = roster.find((y) => y.team_id === id);
-      return `<tr class="${id === myTeamId() ? 'me' : ''}"><td><div class="steam"><span class="place p${i + 1}">${i + 1}</span><span><b>${esc(nameThen(id))}</b>${t?.mvp ? `<small>MVP ${esc(t.mvp)}</small>` : ''}</span></div></td>
-        <td>${x.w}-${x.l}${x.t ? `-${x.t}` : ''}</td><td>${num(x.pf, 0)}</td><td>${num(x.pa, 0)}</td><td class="cmax">${money(t?.spent)}</td></tr>`;
+      const t = teams.find((y) => y.season === season && y.team_id === id);
+      return `<tr class="${id === myTeamId() ? 'me' : ''}"><td><div class="steam"><span class="place p${i + 1}">${i + 1}</span><span><b>${esc(nameIn(season, id))}</b>${t?.mvp ? `<small>MVP ${esc(t.mvp)}</small>` : ''}</span></div></td>
+        <td>${recordText(x)}</td><td>${num(x.pf, 0)}</td><td>${num(x.pa, 0)}</td><td class="cmax">${money(t?.spent)}</td></tr>`;
     };
     const GROUPS = [['playoff', 'Playoffs'], ['consolation', 'Consolation bracket'], ['out', 'Missed both']];
     app.innerHTML = `
-      ${leagueHead('trophies')}${GOLD_DEFS}
-      ${seasons.length > 1 ? `<div class="subtabs">${seasons.map((y) => `<button type="button" class="mfilter ${y === season ? 'on' : ''}" data-action="trophy-season" data-season="${y}">${y}</button>`).join('')}</div>` : ''}
+      ${leagueHead('standings')}${GOLD_DEFS}
       <div class="cup ${champ.name ? 'won' : ''}">
         <div class="cupart">${SWETTS_CUP}</div>
         <div class="cuptext"><span>${season} SWETTS CUP</span><b>${esc(champ.name || 'To be decided')}</b>
-          ${champ.name ? '<i>LEAGUE CHAMPION</i>' : st ? `<i>STILL ALIVE</i><div class="alive">${st.alive.map((r) => `<em>${esc(nameThen(byRoster[r]))}</em>`).join('')}</div>` : ''}</div>
+          ${champ.name ? '<i>LEAGUE CHAMPION</i>' : st ? `<i>STILL ALIVE</i><div class="alive">${st.alive.map((r) => `<em>${esc(nameIn(season, byRoster[r]))}</em>`).join('')}</div>` : ''}</div>
       </div>
-      <div class="dtoolbar"><h2 class="awhead">Trophy case</h2>${S.me.is_commissioner ? '<a class="accent small" href="#/settings/awards">Enter winners →</a>' : ''}</div>
-      <div class="tcase">${SHELVES.map((keys) => `<div class="shelf">${keys.map(award).join('')}</div>`).join('')}</div>
-      <h2 class="awhead">Champions</h2>
-      <div class="wall">${[...seasons].reverse().map((y) => {
-        const c = champion(y, all);
-        const r = all[y]?.rows.find((x) => byRoster[x.roster_id] === c.id);
-        return `<div class="banner ${c.name ? 'won' : ''}"><span>${y}</span>${ICONS.trophy}<b>${esc(c.name || 'To be decided')}</b>${c.name && r ? `<small>${r.w}-${r.l}${r.t ? `-${r.t}` : ''}</small>` : ''}</div>`;
-      }).join('')}</div>
-      <h2 class="awhead">${st?.done ? 'Final standings' : 'Standings'}</h2>
+      <h2 class="awhead">${season} ${st?.done ? 'Final standings' : 'Standings'}</h2>
       ${st ? `<table class="capboard standings">
         <thead><tr><th>Team</th><th>W-L</th><th>PF</th><th>PA</th><th>Spent</th></tr></thead>
         ${GROUPS.map(([g, label]) => { const list = st.rows.map((x, i) => [x, i]).filter(([x]) => x.group === g); return list.length ? `<tbody class="g-${g}"><tr class="grp"><th colspan="5">${label}</th></tr>${list.map(([x, i]) => standRow(x, i)).join('')}</tbody>` : ''; }).join('')}
       </table>` : `<p class="muted">${err ? `Couldn't load the standings. ${esc(err)}` : 'Loading from Sleeper…'}</p>`}`;
   };
   draw({});
-  let err = null;
-  const loaded = await Promise.all(seasons.map((y) => fetchSeason(S.settings.sleeper_league_id, y).then((data) => [y, seasonStandings(data)]).catch((e) => { if (y === season) err = errMsg(e); return null; })));
-  if (!left()) draw(Object.fromEntries(loaded.filter(Boolean)), err);
+  const [all, err] = await loadStandings([season]);
+  if (!left()) draw(all, err);
 }
 
-const LEAGUE_VIEWS = { block: viewBlock, salary: viewSalaries, trophies: viewTrophies };
+// ---------- League: Trophies ----------
+async function viewTrophies() {
+  const left = leftScreen();
+  const { teams, awards, players, byRoster, nameIn, seasons, champion } = await loadSeasons();
+  if (left()) return;
+  if (!seasons.length) { app.innerHTML = `${leagueHead('trophies')}<p class="empty">No seasons yet.</p>`; return; }
+  if (!seasons.includes(trophySeason)) trophySeason = seasons[0];
+  const photo = (n) => headshot(players.find((p) => nameKey(p.name) === nameKey(n)));
+  let all = {}, err = null, turning = false;
+
+  // one season's trophy case
+  const caseHtml = (season) => {
+    const award = (key) => {
+      const w = AWARDS.find((x) => x.key === key);
+      let a = awards.find((x) => x.season === season && x.award === key);
+      // the two bracket winners come from Sleeper unless the commissioner typed something else
+      if (!a?.winner_team_id && !a?.winner_player) {
+        const r = key === 'cup' ? all[season]?.champion : key === 'consolation' ? all[season]?.consolation : null;
+        if (r) a = { ...a, winner_team_id: byRoster[r] };
+      }
+      const nameThen = (id) => nameIn(season, id);
+      const none = a?.winner_player === 'N/A';
+      const who = none ? 'Not awarded' : a?.winner_player || (a?.winner_team_id && nameThen(a.winner_team_id));
+      const pic = !none && a?.winner_player && photo(a.winner_player);
+      const second = [a?.runner_player, a?.runner_team_id && nameThen(a.runner_team_id)].filter((x) => x && x !== 'N/A').join(', ');
+      return `
+        <div class="award ${key === 'cup' ? 'acup' : ''} ${who && !none ? 'won' : ''}">
+          <div class="niche ${pic ? 'pic' : ''}">${key === 'cup' ? SWETTS_CUP : TROPHIES[key]}${pic ? `<span class="thead"><img src="${pic}" alt="" loading="lazy" onerror="this.parentNode.remove()"></span>` : ''}</div>
+          <span class="awname">${esc(w.name)}</span>${w.sub ? `<small>${esc(w.sub)}</small>` : ''}
+          <b>${esc(who || 'To be decided')}</b>
+          ${a?.winner_player && !none && a.winner_team_id ? `<small>${esc(nameThen(a.winner_team_id))}</small>` : ''}
+          ${second ? `<small class="second">Runner-up: ${esc(second)}</small>` : ''}
+        </div>`;
+    };
+    return `<div class="tcase"><div class="tplate"><span>${season}</span></div>${SHELVES.map((keys) => `<div class="shelf">${keys.map(award).join('')}</div>`).join('')}</div>`;
+  };
+  // seasons run newest first, so next year is one step back in the list
+  const arrows = () => {
+    const i = seasons.indexOf(trophySeason);
+    const arrow = (y, dir, label) => (y ? `<button type="button" class="tturn ${dir}" data-turn="${y}" aria-label="${label}, ${y}">${dir === 'prev' ? '<i>‹</i>' : ''}<span>${label}</span>${dir === 'next' ? '<i>›</i>' : ''}</button>` : '');
+    return arrow(seasons[i + 1], 'prev', 'Last year') + arrow(seasons[i - 1], 'next', 'Next year');
+  };
+  // spin the case a quarter turn: this year's side swings away as the other year's side comes around
+  const turn = async (y) => {
+    if (turning) return;
+    turning = true;
+    const dir = y > trophySeason ? 1 : -1;
+    trophySeason = y;
+    const stage = document.getElementById('caseStage'), box = stage.firstElementChild;
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const half = box.offsetWidth / 2;
+      const [from] = box.children;
+      box.insertAdjacentHTML('beforeend', caseHtml(y));
+      const to = box.lastElementChild;
+      from.style.transform = `translateZ(${half}px)`;
+      to.style.transform = `rotateY(${dir * 90}deg) translateZ(${half}px)`;
+      stage.classList.add('turning');
+      const at = (deg, back) => ({ transform: `translateZ(${-half - back}px) rotateY(${deg}deg)` });
+      await box.animate([at(0, 0), at(dir * -45, half * 0.9), at(dir * -90, 0)], { duration: 1100, easing: 'cubic-bezier(.45,.05,.25,1)' }).finished.catch(() => {});
+    }
+    turning = false;
+    if (!left()) showCase();
+  };
+  const showCase = () => {
+    const stage = document.getElementById('caseStage');
+    stage.classList.remove('turning');
+    stage.innerHTML = `<div class="casebox">${caseHtml(trophySeason)}</div>`;
+    const bar = document.getElementById('caseArrows');
+    bar.innerHTML = arrows();
+    bar.querySelectorAll('button').forEach((b) => { b.onclick = () => turn(Number(b.dataset.turn)); });
+  };
+
+  // every season added together, one row per organization
+  const historyHtml = () => {
+    if (seasons.some((y) => !all[y])) return `<p class="muted">${err ? `Couldn't load the league history. ${esc(err)}` : 'Loading from Sleeper…'}</p>`;
+    const rows = Object.values(S.teams).map((t) => {
+      const r = { id: t.id, name: t.name, order: t.sort_order, w: 0, l: 0, t: 0, pf: 0, pa: 0, spent: 0 };
+      for (const y of seasons) {
+        const x = all[y].rows.find((z) => byRoster[z.roster_id] === t.id);
+        if (x) for (const k of ['w', 'l', 't', 'pf', 'pa']) r[k] += x[k];
+        r.spent += Number(teams.find((z) => z.season === y && z.team_id === t.id)?.spent || 0);
+      }
+      const games = r.w + r.l + r.t;
+      return { ...r, pct: games ? (r.w + r.t / 2) / games : 0 };
+    });
+    const [key, dir] = histSort;
+    rows.sort((a, b) => (key === 'name' ? a.name.localeCompare(b.name) : a[key] - b[key]) * dir || b.pf - a.pf || a.order - b.order);
+    const head = (k, label) => `<th ${k === key ? `aria-sort="${dir > 0 ? 'ascending' : 'descending'}"` : ''}><button type="button" data-hist="${k}">${label}</button></th>`;
+    return `<table class="capboard standings history">
+      <thead><tr>${head('name', 'Team')}${head('pct', 'W-L')}${head('pf', 'PF')}${head('pa', 'PA')}${head('spent', 'Spent')}</tr></thead>
+      <tbody>${rows.map((r) => `
+        <tr class="${r.id === myTeamId() ? 'me' : ''}"><td><a href="${r.id === myTeamId() ? '#/org' : `#/league/${r.id}`}">${esc(r.name)}</a></td>
+          <td>${recordText(r)}</td><td>${num(r.pf, 0)}</td><td>${num(r.pa, 0)}</td><td class="cmax">${money(r.spent)}</td></tr>`).join('')}</tbody>
+    </table>`;
+  };
+  const showHistory = () => {
+    const box = document.getElementById('leagueHistory');
+    box.innerHTML = historyHtml();
+    box.querySelectorAll('[data-hist]').forEach((b) => {
+      b.onclick = () => {
+        const k = b.dataset.hist;
+        histSort = [k, histSort[0] === k ? -histSort[1] : k === 'name' ? 1 : -1];
+        showHistory();
+      };
+    });
+  };
+
+  const draw = () => {
+    app.innerHTML = `
+      ${leagueHead('trophies')}${GOLD_DEFS}
+      <div class="dtoolbar"><h2 class="awhead">Trophy case</h2>${S.me.is_commissioner ? '<a class="accent small" href="#/settings/awards">Enter winners →</a>' : ''}</div>
+      <div class="casewrap"><div id="caseStage"></div><div id="caseArrows"></div></div>
+      <h2 class="awhead">Champions</h2>
+      <div class="wall">${[...seasons].reverse().map((y) => {
+        const c = champion(y, all);
+        const r = all[y]?.rows.find((x) => byRoster[x.roster_id] === c.id);
+        return `<div class="banner ${c.name ? 'won' : ''}"><span>${y}</span>${ICONS.trophy}<b>${esc(c.name || 'To be decided')}</b>${c.name && r ? `<small>${recordText(r)}</small>` : ''}</div>`;
+      }).join('')}</div>
+      <h2 class="awhead">League history</h2>
+      <div id="leagueHistory"></div>`;
+    showCase();
+    showHistory();
+  };
+  draw();
+  const loading = loadStandings(seasons);
+  [all, err] = await loading;
+  while (turning) await new Promise((r) => setTimeout(r, 100));
+  if (!left()) draw();
+}
+
+const LEAGUE_VIEWS = { block: viewBlock, salary: viewSalaries, standings: viewStandings, trophies: viewTrophies };
 
 // Commish -> Awards: Cole and Aidan enter the winners. Only what changed is saved, so two people can fill it in.
 async function cAwards(body) {
@@ -2486,7 +2596,6 @@ const actions = {
     teamSort = [key, teamSort[0] === key ? -teamSort[1] : key === 'name' ? 1 : -1];
     viewSalaries('');
   },
-  'trophy-season': ({ season }) => { trophySeason = Number(season); viewTrophies(); },
   'award-season': ({ season }) => { trophySeason = Number(season); cAwards(document.getElementById('cbody')); },
   'sign-out': async () => { await disablePush().catch(() => {}); await sb.auth.signOut(); location.hash = '#/'; },
   'push-on': async (_d, btn) => {

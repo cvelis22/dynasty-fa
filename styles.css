@@ -559,7 +559,7 @@ button.sresult:hover { border-color: var(--accent); }
 .rsource a { text-decoration: underline; }
 
 /* League tab: trade block, salary tables, trophy room */
-.ltabs a { flex: auto; font-size: .78rem; }
+.ltabs a { flex: auto; font-size: .67rem; letter-spacing: 0; }
 @media (min-width: 640px) { .ltabs a { font-size: .92rem; } }
 .wideonly { display: none; }
 @media (min-width: 640px) { .wideonly { display: table-cell; } .phoneonly { display: none; } }
@@ -728,6 +728,26 @@ button.sresult:hover { border-color: var(--accent); }
 .g-playoff .place { background: #ffd24a; color: #2a1a00; }
 .g-consolation .place { background: #2d5c9c; color: #fff; }
 @media (max-width: 639px) { .capboard.standings td:first-child { width: auto; } .capboard.standings td { font-size: .78rem; } .steam { gap: 7px; } .place { width: 24px; height: 24px; } }
+.history th:first-child button { padding-left: 0; }
+@media (max-width: 639px) { .capboard.history td { font-size: .74rem; padding-left: 5px; padding-right: 5px; } .capboard.history td:first-child { font-size: .76rem; padding-left: 10px; } }
+/* the case stands on a turntable: one side per season */
+.casewrap { position: relative; overflow-x: clip; }
+.casebox { display: grid; }
+.casebox > .tcase { grid-area: 1 / 1; min-width: 0; }
+.turning { perspective: 1800px; }
+.turning .casebox { transform-style: preserve-3d; }
+.turning .tcase { backface-visibility: hidden; }
+.turning + #caseArrows { opacity: .25; pointer-events: none; }
+#caseArrows { transition: opacity .2s; }
+.tplate { display: flex; justify-content: center; padding: 9px 0 13px; background: linear-gradient(#5b3a22, #3a2415); }
+.tplate span { padding: 3px 18px; border-radius: 4px; background: linear-gradient(100deg, #b87a0c, #ffd24a 45%, #e09a12); color: #2a1a00; font-size: 1.35rem; font-weight: 900; font-style: italic; line-height: 1.2; box-shadow: 0 2px 5px rgba(0,0,0,.5); }
+.tturn { position: absolute; top: 13px; display: flex; align-items: center; gap: 7px; min-height: 40px; padding: 4px 8px; background: none; color: #ffe08a; font-size: .8rem; font-weight: 900; font-style: italic; text-transform: uppercase; }
+.tturn.prev { left: 10px; } .tturn.next { right: 10px; }
+.tturn i { font-size: 1.9rem; font-style: normal; line-height: .8; margin-top: -4px; }
+.acup .niche { height: 150px; }
+.acup .niche svg { width: 122px; height: 134px; }
+.acup b { font-size: 1.15rem; font-style: italic; }
+@media (min-width: 760px) { .acup .niche { height: 190px; } .acup .niche svg { width: 160px; height: 176px; } .acup .awname { font-size: .9rem; } .acup b { font-size: 1.5rem; } .tturn { font-size: .95rem; } }
 /* champions wall */
 .wall { display: flex; gap: 14px; overflow-x: auto; padding: 0 12px 12px; border-top: 7px solid #8a5a06; border-radius: 4px; }
 .banner { flex: 0 0 148px; display: flex; flex-direction: column; align-items: center; gap: 4px; min-height: 206px; padding: 16px 10px 44px; text-align: center; clip-path: polygon(0 0, 100% 0, 100% 84%, 50% 100%, 0 84%); background: #18203f; color: var(--muted); }
