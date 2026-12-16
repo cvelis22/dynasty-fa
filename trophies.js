@@ -39,14 +39,53 @@ export const TROPHIES = {
   deal: trophy(`<path d="M12 8h18l22 20-17 17-23-20z" fill="url(#gold)"/><circle cx="19" cy="15" r="3" fill="${D}"/><text x="33" y="33" text-anchor="middle" font-size="17" font-weight="900" fill="${D}" transform="rotate(42 33 28)">$</text>`),
 };
 
-export const SWETTS_CUP = `<svg viewBox="0 0 200 220" aria-hidden="true">
-  <path d="M48 42H22c-6 0-9 4-8 10 3 26 18 46 46 50M152 42h26c6 0 9 4 8 10-3 26-18 46-46 50" fill="none" stroke="url(#goldDeep)" stroke-width="10" stroke-linecap="round"/>
-  <path d="M44 22h112c2 60-12 104-56 112-44-8-58-52-56-112z" fill="url(#gold)"/>
-  <path d="M56 32c0 42 8 72 28 88" fill="none" stroke="#fff8d6" stroke-width="6" stroke-linecap="round" opacity=".7"/>
-  <rect x="38" y="14" width="124" height="13" rx="6.500" fill="url(#goldDeep)"/>
-  <g transform="rotate(-32 102 72)"><path d="M68 72c12-23 56-23 68 0-12 23-56 23-68 0z" fill="#6b4300"/><path d="M90 72h24M95 66v12M102 66v12M109 66v12" stroke="#ffe596" stroke-width="3" stroke-linecap="round"/></g>
-  <path d="M90 132h20l4 28H86z" fill="url(#goldDeep)"/><ellipse cx="100" cy="146" rx="17" ry="7" fill="url(#gold)"/>
-  <path d="M70 160h60l8 14H62z" fill="url(#gold)"/>
-  <rect x="50" y="174" width="100" height="38" rx="5" fill="url(#wood)"/><rect x="66" y="183" width="68" height="20" rx="3" fill="url(#gold)"/>
-  <text x="100" y="197.500" text-anchor="middle" font-size="12" font-weight="900" fill="#4a2e00" letter-spacing="1">SWETTS</text>
+// The real trophy: the blue Swetts CT Legacy Cup. The champion's name and year go on the small plate; it stays blank until there is one.
+const xml = (v) => String(v).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const screw = (x, y, r = 4.5) => `<circle cx="${x}" cy="${y}" r="${r}" fill="#0b0c0e" stroke="#4a4e54" stroke-width="1"/><path d="M${x - r * 0.5} ${y}h${r}M${x} ${y - r * 0.5}v${r}" stroke="#6b7077" stroke-width="1.100"/>`;
+// one line, or two balanced lines for a long name
+function plateLines(name) {
+  if (name.length <= 15) return [name];
+  const words = name.split(/\s+/);
+  let best = [name], size = name.length;
+  for (let i = 1; i < words.length; i++) {
+    const two = [words.slice(0, i).join(' '), words.slice(i).join(' ')];
+    const n = Math.max(two[0].length, two[1].length);
+    if (n < size) { best = two; size = n; }
+  }
+  return best;
+}
+function plateText(name, year) {
+  if (!name) return '';
+  const lines = plateLines(name);
+  const size = Math.min(lines.length > 1 ? 19 : 25, 300 / Math.max(...lines.map((l) => l.length)));
+  const y = lines.length > 1 ? 247 : 256;
+  return `<g text-anchor="middle" fill="#f4f1e8" font-family="Baskerville, 'Libre Baskerville', Georgia, 'Times New Roman', serif" font-weight="700">
+    ${lines.map((l, i) => `<text x="213" y="${y + i * (size + 1)}" font-size="${size}">${xml(l)}</text>`).join('')}
+    ${year ? `<text x="213" y="${lines.length > 1 ? 283 : 278}" font-size="12.500" letter-spacing="3" fill="#8fd0f2">${xml(year)}</text>` : ''}</g>`;
+}
+export const swettsCup = (name = '', year = '') => `<svg class="swetts" viewBox="0 0 426 340" role="img" aria-label="Swetts CT Legacy Cup${name ? `, ${xml(name)}` : ''}">
+  <defs>
+    <linearGradient id="cupBowl" x1="0" x2="1"><stop offset="0" stop-color="#3a8fbf"/><stop offset=".22" stop-color="#58b4e4"/><stop offset=".5" stop-color="#5cb9ea"/><stop offset=".58" stop-color="#8fd6f8"/><stop offset=".68" stop-color="#55afdf"/><stop offset="1" stop-color="#23688f"/></linearGradient>
+    <linearGradient id="cupShade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".14"/><stop offset=".45" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#06263a" stop-opacity=".5"/></linearGradient>
+    <linearGradient id="cupBody" x1="0" y1="0" x2="1" y2=".35"><stop offset="0" stop-color="#63bcea"/><stop offset=".6" stop-color="#4fa9da"/><stop offset="1" stop-color="#3688b6"/></linearGradient>
+    <linearGradient id="cupFoot" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3c93c4"/><stop offset=".75" stop-color="#66c0ee"/><stop offset="1" stop-color="#2f7ba6"/></linearGradient>
+    <linearGradient id="cupPlate" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3b3e43"/><stop offset=".14" stop-color="#202225"/><stop offset=".86" stop-color="#191a1d"/><stop offset="1" stop-color="#0a0a0c"/></linearGradient>
+  </defs>
+  <path d="M102 84h20v56h-20zM308 84h20v56h-20z" fill="#2f7fab"/><path d="M102 84h7v56h-7zM308 84h7v56h-7z" fill="#4fa9da"/>
+  <path d="M136 112h158v24H136z" fill="#2c7aa6"/><path d="M136 128h158v10H136z" fill="#4a9fcd"/>
+  <path d="M73 24C118 1 316 1 361 27l-4 14C343 88 322 112 296 121H136C109 109 86 80 76 38z" fill="url(#cupBowl)"/>
+  <path d="M73 24C118 1 316 1 361 27l-4 14C343 88 322 112 296 121H136C109 109 86 80 76 38z" fill="url(#cupShade)"/>
+  <path d="M73 24C118 1 316 1 361 27" fill="none" stroke="#a5e0fb" stroke-width="2.500" stroke-linecap="round"/>
+  <path d="M203 92l9-9h12l7 9v50h-28z" fill="#2c7aa6"/><path d="M203 92l9-9h8v59h-17z" fill="#6cc5f2"/>
+  <path d="M30 143h12v67H30zM30 226h12v58H30zM386 143h12v67h-12zM386 226h12v58h-12z" fill="#121316"/>
+  <path d="M27 170h4v10h-4zM27 250h4v10h-4zM397 170h4v10h-4zM397 250h4v10h-4z" fill="#2b2d31"/>
+  <path d="M47 136h334l8 8v146H39V144z" fill="url(#cupBody)"/><path d="M47 136h334l5 5H42z" fill="#8bd3f7"/>
+  <path d="M39 288h350l29 34H9z" fill="url(#cupFoot)"/><path d="M9 322h409v11H9z" fill="#3d93c3"/>
+  <path d="M50 148h328v66H50z" fill="url(#cupPlate)" stroke="#08090a" stroke-width="1.500"/><path d="M50 154h328M50 208h328" stroke="#45484d" stroke-width=".8" opacity=".6"/>
+  ${screw(60, 181)}${screw(368, 181)}
+  <text x="214" y="189.500" text-anchor="middle" textLength="284" lengthAdjust="spacingAndGlyphs" font-family="Baskerville, 'Libre Baskerville', Georgia, 'Times New Roman', serif" font-size="25" font-weight="700" fill="#f4f1e8">SWETTS CT LEGACY CUP</text>
+  <path d="M104 222h218v68H104z" fill="url(#cupPlate)" stroke="#08090a" stroke-width="1.500"/>
+  <path d="M129 227h168l8 8v42l-8 8H129l-8-8v-42z" fill="#141518" stroke="#3d4046" stroke-width="1.500"/>
+  ${screw(112.5, 256, 3.6)}${screw(313.5, 256, 3.6)}
+  ${plateText(name, year)}
 </svg>`;

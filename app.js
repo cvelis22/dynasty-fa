@@ -3,7 +3,7 @@ import { SUPABASE_URL, SUPABASE_KEY, LEAGUE_NAME, MONEY } from './config.js?v=23
 import { ICONS, SILHOUETTE } from './icons.js?v=28';
 import { fetchSleeper, compareSleeper, fetchMoves, findPickups, readTrade, tradeImpact, releaseCost, fetchDraftOrderData, draftOrder, fetchSeason, seasonStandings } from './sleeper.js?v=33';
 import { ROOKIES } from './rookies.js?v=26';
-import { GOLD_DEFS, TROPHIES, SWETTS_CUP } from './trophies.js?v=30';
+import { GOLD_DEFS, TROPHIES, swettsCup } from './trophies.js?v=36';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const app = document.getElementById('app');
@@ -189,7 +189,34 @@ document.addEventListener('visibilitychange', () => {
 // ======================================================================
 // startup + routing
 // ======================================================================
+// the opening cover: the trophy with the reigning champion on its plate, over the app while it loads
+const lastChampion = () => { try { return JSON.parse(localStorage.champion || '[]'); } catch { return []; } };
+function openCover() {
+  const cover = document.getElementById('cover');
+  if (!cover) return () => {};
+  // an alert or saved link goes straight to its page
+  if (location.hash.replace(/^#\/?/, '')) { cover.remove(); return () => {}; }
+  cover.innerHTML = `<div class="covercup">${swettsCup(...lastChampion())}</div><h1>${esc(LEAGUE_NAME)}</h1>`;
+  const shown = new Promise((r) => setTimeout(r, 1800));
+  const close = () => { cover.classList.add('gone'); setTimeout(() => cover.remove(), 450); };
+  cover.onclick = close;
+  return () => shown.then(close);
+}
+// once a day, look up who holds the cup so the cover can show them right away next time
+async function rememberChampion() {
+  if (Date.now() - Number(localStorage.championAt || 0) < 864e5) return;
+  const { seasons, champion } = await loadSeasons();
+  for (const y of seasons) {
+    const [all, err] = await loadStandings([y]);
+    const c = champion(y, all);
+    if (c.name) { localStorage.champion = JSON.stringify([c.name, y]); break; }
+    if (err) return; // try again next time
+  }
+  localStorage.championAt = Date.now();
+}
+
 async function boot() {
+  const closeCover = openCover();
   const { data } = await sb.auth.getSession();
   S.session = data.session;
   sb.auth.onAuthStateChange((event, session) => {
@@ -199,7 +226,8 @@ async function boot() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
   window.addEventListener('hashchange', route);
   setInterval(() => S.me?.is_approved && syncClock(), 5 * 60 * 1000);
-  start();
+  await start().finally(closeCover);
+  if (S.me?.is_approved) setTimeout(() => rememberChampion().catch(() => {}), 4000);
 }
 
 async function start() {
@@ -286,9 +314,8 @@ async function renderTeamPicker(selected = '') {
   if (error) { app.innerHTML = `<div class="card auth error">Couldn't load teams: ${esc(errMsg(error))}</div>`; return; }
   app.innerHTML = `
     <div class="card auth">
-      <img class="authlogo" src="icons/icon-192.png" alt="">
+      <div class="authcup">${swettsCup(...lastChampion())}</div>
       <h1>${esc(LEAGUE_NAME)}</h1>
-      <p class="muted">Free agency auction</p>
       <form id="pickForm">
         <label>Which team do you run?
           <select name="team" required>
@@ -1371,7 +1398,7 @@ async function viewStandings() {
     app.innerHTML = `
       ${leagueHead('standings')}${GOLD_DEFS}
       <div class="cup ${champ.name ? 'won' : ''}">
-        <div class="cupart">${SWETTS_CUP}</div>
+        <div class="cupart">${swettsCup(champ.name, champ.name && season)}</div>
         <div class="cuptext"><span>${season} SWETTS CUP</span><b>${esc(champ.name || 'To be decided')}</b>
           ${champ.name ? '<i>LEAGUE CHAMPION</i>' : st ? `<i>STILL ALIVE</i><div class="alive">${st.alive.map((r) => `<em>${esc(nameIn(season, byRoster[r]))}</em>`).join('')}</div>` : ''}</div>
       </div>
@@ -1413,7 +1440,7 @@ async function viewTrophies() {
       const second = [a?.runner_player, a?.runner_team_id && nameThen(a.runner_team_id)].filter((x) => x && x !== 'N/A').join(', ');
       return `
         <div class="award ${key === 'cup' ? 'acup' : ''} ${who && !none ? 'won' : ''}">
-          <div class="niche ${pic ? 'pic' : ''}">${key === 'cup' ? SWETTS_CUP : TROPHIES[key]}${pic ? `<span class="thead"><img src="${pic}" alt="" loading="lazy" onerror="this.parentNode.remove()"></span>` : ''}</div>
+          <div class="niche ${pic ? 'pic' : ''}">${key === 'cup' ? swettsCup(none ? '' : who, who && season) : TROPHIES[key]}${pic ? `<span class="thead"><img src="${pic}" alt="" loading="lazy" onerror="this.parentNode.remove()"></span>` : ''}</div>
           <span class="awname">${esc(w.name)}</span>${w.sub ? `<small>${esc(w.sub)}</small>` : ''}
           <b>${esc(who || 'To be decided')}</b>
           ${a?.winner_player && !none && a.winner_team_id ? `<small>${esc(nameThen(a.winner_team_id))}</small>` : ''}
