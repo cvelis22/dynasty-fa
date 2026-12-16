@@ -1,7 +1,7 @@
 // Service worker: makes the site installable, and will receive push alerts.
 // when the files below change, bump the cache name here and the ?v= numbers in index.html and app.js
-const CACHE = 'fa-auction-v36';
-const SHELL = ['./', 'index.html', 'styles.css?v=36', 'app.js?v=36', 'sleeper.js?v=33', 'rookies.js?v=26', 'config.js?v=23', 'icons.js?v=28', 'trophies.js?v=36', 'manifest.json', 'icons/icon-192.png'];
+const CACHE = 'fa-auction-v37';
+const SHELL = ['./', 'index.html', 'styles.css?v=36', 'app.js?v=36', 'sleeper.js?v=33', 'rookies.js?v=26', 'config.js?v=23', 'icons.js?v=28', 'trophies.js?v=36', 'manifest.json', 'icons/icon-192.png?v=37'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).catch(() => {}));
@@ -31,8 +31,8 @@ self.addEventListener('push', (e) => {
   try { data = e.data ? e.data.json() : {}; } catch { data = { title: e.data?.text() }; }
   e.waitUntil(self.registration.showNotification(data.title || 'Free agency update', {
     body: data.body || '',
-    icon: 'icons/icon-192.png',
-    badge: 'icons/icon-192.png',
+    icon: 'icons/icon-192.png?v=37',
+    badge: 'icons/icon-192.png?v=37',
     tag: data.tag,
     renotify: !!data.tag,
     data: { url: data.url || './' },
