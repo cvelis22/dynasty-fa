@@ -2,6 +2,7 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 import { SUPABASE_URL, SUPABASE_KEY, LEAGUE_NAME, MONEY } from './config.js?v=23';
 import { ICONS, SILHOUETTE } from './icons.js?v=28';
 import { fetchSleeper, compareSleeper, fetchMoves, findPickups, readTrade, tradeImpact, releaseCost, fetchDraftOrderData, draftOrder, fetchSeason, seasonStandings } from './sleeper.js?v=33';
+import { drawOffice } from './office.js?v=41';
 import { ROOKIES } from './rookies.js?v=26';
 import { GOLD_DEFS, TROPHIES, swettsCup } from './trophies.js?v=36';
 
@@ -271,7 +272,7 @@ function route() {
   const views = {
     center: () => (parts[1] === 'draft' ? viewDraft(parts[2]) : parts[1] === 'my' ? viewMy() : viewAuctions(parts[1] || 'live')),
     league: () => (Number(parts[1]) ? viewTeam(Number(parts[1]), parts[2]) : (LEAGUE_VIEWS[parts[1]] || viewStandings)(parts[2])),
-    org: () => viewTeam(myTeamId(), parts[1]),
+    org: () => (parts[1] === 'office' ? viewOffice(parts[2]) : viewTeam(myTeamId(), parts[1])),
     alerts: viewAlerts,
     settings: () => viewSettings(parts[1]),
     nicetry: async () => { app.innerHTML = '<div class="nicetry">Nice Try...</div>'; },
@@ -964,6 +965,32 @@ function tileInner(r) {
 }
 const tileClass = (r) => (r.k ? 'pick' : !r.c ? 'empty' : `dpos-${esc(r.c.player.position)}`);
 
+const orgHead = (t) => `<div class="orghead"><span class="orgbadge">${ICONS.shield}</span><div><span class="orgtag">MY ORGANIZATION</span><h1>${esc(t.name)}</h1></div></div>`;
+const teamTabs = (base, sub, own) => `
+    <div class="mtabs">${[['', 'DEPTH CHART'], ['salary', 'SALARY'], ...(own ? [['office', 'MY GM OFFICE']] : [])]
+    .map(([k, label]) => `<a href="${base}${k && `/${k}`}" class="${k === (sub || '') ? 'on' : ''}">${label}</a>`).join('')}</div>`;
+
+// My GM Office: private planning (office.js)
+async function viewOffice(sub) {
+  const left = leftScreen();
+  await Promise.all([loadLeague(), loadSettings()]);
+  const [contracts, picks, capYears, players, block, targets, trades] = await Promise.all([
+    q(sb.from('contracts').select('*,player:players(name,position,nfl_team,age,sleeper_id,rookie_year)')),
+    q(sb.from('draft_picks').select('*')),
+    q(sb.from('team_cap_years').select('*').order('season')),
+    q(sb.from('players').select('id,name,position,nfl_team,age,sleeper_id,rookie_year')),
+    q(sb.from('trade_block').select('contract_id,pick_id')),
+    q(sb.from('gm_targets').select('player_id,note').order('created_at')),
+    q(sb.from('gm_trades').select('*').order('created_at', { ascending: false })),
+  ]);
+  if (left()) return;
+  app.innerHTML = `${orgHead(S.myTeam)}${teamTabs('#/org', 'office', true)}<div id="office"></div>`;
+  drawOffice(document.getElementById('office'), sub || '', {
+    esc, money, pos, headshot, dealText, pickName, dealEnd, isTaxi, capBar, capFor, toast, contracts, picks, capYears, players, block, targets, trades, sb, q,
+    teams: S.teams, caps: S.caps, season: S.settings.season, me: myTeamId(),
+  });
+}
+
 // one team: depth chart + salary. Mine is My Organization; the rest open from League.
 async function viewTeam(teamId, sub) {
   const left = leftScreen();
@@ -985,22 +1012,14 @@ async function viewTeam(teamId, sub) {
   const teams = Object.values(S.teams).sort((a, b) => a.sort_order - b.sort_order);
 
   app.innerHTML = `
-    ${own ? `<div class="orghead"><span class="orgbadge">${ICONS.shield}</span><div><span class="orgtag">MY ORGANIZATION</span><h1>${esc(t.name)}</h1></div></div>` : `
+    ${own ? orgHead(t) : `
     <div class="dtoolbar">
       <a class="dback" href="#/league/rosters" aria-label="Back to League Rosters">‹</a>
       <select class="teamselect" id="depthTeam">
         ${teams.map((x) => `<option value="${x.id}" ${x.id === t.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
       </select>
     </div>`}
-    <div class="dstats">
-      <div class="dstat"><span>ROSTER</span><b>${filled(cap)}<small>/${cap?.roster_size ?? '—'}</small></b></div>
-      <div class="dstat"><span>CAP NUMBER</span><b>${money(cap?.cap_hit)}<small>/${money(s.salary_cap)}</small></b></div>
-      <div class="dstat ${cap && Number(cap.max_offer) < 0 ? 'neg' : 'pos'}"><span>MAX OFFER</span><b>${money(cap?.max_offer)}</b></div>
-    </div>
-    <div class="mtabs">
-      <a href="${base}" class="${salary ? '' : 'on'}">DEPTH CHART</a>
-      <a href="${base}/salary" class="${salary ? 'on' : ''}">SALARY</a>
-    </div>
+    ${teamTabs(base, sub, own)}
     ${salary ? salaryHtml(contracts, picks, capYears, cap) : depthHtml(contracts, picks)}`;
   // phone: tap a season's bar to see what makes up its number
   app.querySelectorAll('.cpbars button').forEach((b) => {
