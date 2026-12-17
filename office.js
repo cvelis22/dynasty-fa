@@ -104,14 +104,11 @@ export function drawOffice(root, sub, h) {
   }
   const resultsHtml = () => {
     const list = results();
-    return `<h3>Players <span class="count">${list.length}</span></h3>
-      <div class="ofound ohead"><span></span><span>Player</span><span>Pos</span><span>NFL</span><span>Age</span><span>${scored.season || ''} Pts</span><span>Team</span><span>Contract</span><span></span><span></span></div>
-      ${list.map(({ p, c }) => `
+    return `<h3>Players <span class="count">${list.length}</span></h3>${list.map(({ p, c }) => `
       <div class="orow ofound">
         ${face(p)}
         <div class="oname"><b>${esc(p.name)}</b></div>
         <div>${pos(p.position)}</div><div>${esc(p.nfl_team || 'FA')}</div><div>${p.age ?? '—'}</div>
-        <div class="odeal">${points(p) ? `<b>${points(p).total.toFixed(1)}</b><small>${(points(p).total / points(p).games).toFixed(1)}/gm</small>` : '<b>—</b>'}</div>
         <div class="oteam">${c ? name(c.team_id) : 'Free agent'}${c && onBlock.has(`c${c.id}`) ? '<i class="oblock">ON THE BLOCK</i>' : ''}</div>
         <div class="odeal">${c ? `<b>${dealText(c.annual_amount, c.years)}</b><small>thru ${dealEnd(c)}</small>` : '<b>—</b>'}</div>
         ${c && c.team_id !== me ? `<button type="button" class="ghost tiny" data-do="build" data-id="${p.id}" aria-label="Mock trade for ${esc(p.name)}">+ Trade</button>` : '<span></span>'}
@@ -193,10 +190,13 @@ export function drawOffice(root, sub, h) {
   const el = (id) => root.querySelector(`#${id}`);
   const refreshTrade = () => { el('overdict').innerHTML = verdictHtml(); el('oimpacts').innerHTML = impactHtml(); };
   draw();
-  if (current === 'search' && !scored.season) {
+  // points load the first time someone sorts by them
+  const needPoints = () => {
+    if (current !== 'search' || find.sort !== 'points' || scored.season) return;
     fetchPoints(h.sleeperLeague).then((s) => { scored = s; if (root.isConnected) el('oresults').innerHTML = resultsHtml(); })
       .catch(() => toast("Couldn't load points from Sleeper.", 'bad'));
-  }
+  };
+  needPoints();
 
   const acts = {
     star(id) {
@@ -271,6 +271,7 @@ export function drawOffice(root, sub, h) {
     } else if (x.form?.id === 'ofilters') {
       find[x.name] = x.type === 'checkbox' ? x.checked : x.value;
       el('oresults').innerHTML = resultsHtml();
+      needPoints();
     }
   };
 }

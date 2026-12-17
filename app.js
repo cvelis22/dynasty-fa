@@ -2,7 +2,7 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 import { SUPABASE_URL, SUPABASE_KEY, LEAGUE_NAME, MONEY } from './config.js?v=23';
 import { ICONS, SILHOUETTE } from './icons.js?v=28';
 import { fetchSleeper, compareSleeper, fetchMoves, findPickups, readTrade, tradeImpact, releaseCost, fetchDraftOrderData, draftOrder, fetchSeason, seasonStandings } from './sleeper.js?v=42';
-import { drawOffice } from './office.js?v=42';
+import { drawOffice } from './office.js?v=43';
 import { ROOKIES } from './rookies.js?v=26';
 import { GOLD_DEFS, TROPHIES, swettsCup } from './trophies.js?v=36';
 
