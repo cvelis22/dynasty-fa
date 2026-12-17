@@ -297,6 +297,10 @@ body.madden { background: radial-gradient(1100px 520px at 50% -8%, #1d2747 0%, #
    Phone: salaries under each name. Tablet/computer: salaries beside the name. */
 body.teamwide main { max-width: 1060px; }
 .tcols { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: start; }
+/* phone: taxi under the bench; computer: taxi across both columns, under starters and bench */
+.tcol.starters { grid-row: 1 / span 2; }
+.tcol.bench, .tcol.taxi { grid-column: 2; }
+.tcolhead.thead2 { display: none; }
 .tcol { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .tcolhead { display: flex; flex-direction: column; gap: 4px; padding: 0 2px; }
 .tcolhead b { font-size: .7rem; font-weight: 900; letter-spacing: .08em; color: var(--muted); }
@@ -346,6 +350,12 @@ body.teamwide main { max-width: 1060px; }
   .thead { width: 36px; height: 36px; }
   .thead img { height: 46px; }
   .tyears.hdr { padding: 0 7px; }
+  .tcol.starters { grid-row: auto; }
+  .tcol.taxi { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; margin-top: 8px; }
+  .tcolhead.thead2 { display: flex; }
+  /* one height for every row, so starters and bench line up */
+  .ttop.dtile { height: 52px; }
+  .ttop .dname { white-space: nowrap; }
 }
 
 

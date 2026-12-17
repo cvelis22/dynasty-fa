@@ -906,23 +906,38 @@ const ORD = ['', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th'];
 const pickName = (k) => `${k.draft_year} ${ORD[k.round] || k.round + 'th'} Rd (${k.original_team})`;
 const dealText = (amount, years) => `${money(amount)}/${years}yr`;
 
-// one list of rows: starters, then bench (players QB-RB-WR-TE-K, then picks, then empty spots)
+// one list of rows: starters, bench (players QB-RB-WR-TE-K, then picks, then empty spots), taxi.
+// The taxi spots are part of bench_slots. Picks after the 1st round go to taxi; if they don't all fit, the highest go to the bench.
+const TAXI_SLOTS = 4;
 function depthRows(contracts, picks) {
   const s = S.settings;
   const lineup = s.lineup || [];
+  const benchSize = s.bench_slots - TAXI_SLOTS;
   const { starters, bench } = buildDepthChart(contracts, lineup);
   bench.sort((a, b) => posRank(a.player.position) - posRank(b.player.position) || b.annual_amount - a.annual_amount || a.player.name.localeCompare(b.player.name));
   const pk = [...picks].sort((a, b) => a.draft_year - b.draft_year || a.round - b.round || a.original_team.localeCompare(b.original_team));
+  const later = pk.filter((k) => k.round > 1);
+  const extra = later.splice(0, Math.max(0, later.length - TAXI_SLOTS));
+  const benchPicks = [...pk.filter((k) => k.round === 1), ...extra];
+  const taxi = later.map((k) => ({ slot: 'TAXI', k }));
+  const over = () => bench.length + benchPicks.length > benchSize;
+  // bench too full: the cheapest taxi-eligible players take open taxi spots
+  const young = bench.filter((c) => isTaxi(c.player)).sort((a, b) => a.annual_amount - b.annual_amount);
+  while (over() && taxi.length < TAXI_SLOTS && young.length) {
+    const c = young.shift();
+    bench.splice(bench.indexOf(c), 1);
+    taxi.push({ slot: 'TAXI', c });
+  }
   const rows = starters.map((c, i) => ({ slot: lineup[i], c, starter: true }));
-  // roster full: a pick holds any empty starting spot (latest pick first)
-  let over = bench.length + pk.length - s.bench_slots;
-  for (let i = rows.length - 1; i >= 0 && over > 0; i--) {
-    if (!rows[i].c && !rows[i].k) { rows[i].k = pk.pop(); over--; }
+  // still too full: a pick holds any empty starting spot (latest pick first)
+  for (let i = rows.length - 1; i >= 0 && over() && benchPicks.length; i--) {
+    if (!rows[i].c) rows[i].k = benchPicks.pop();
   }
   bench.forEach((c) => rows.push({ slot: 'BN', c }));
-  pk.forEach((k) => rows.push({ slot: 'BN', k }));
-  while (rows.length < lineup.length + s.bench_slots) rows.push({ slot: 'BN' });
-  return rows;
+  benchPicks.forEach((k) => rows.push({ slot: 'BN', k }));
+  while (rows.length < lineup.length + benchSize) rows.push({ slot: 'BN' });
+  while (taxi.length < TAXI_SLOTS) taxi.push({ slot: 'TAXI' });
+  return [...rows, ...taxi];
 }
 const deal = (r) => r.c || (r.k && { annual_amount: r.k.annual_amount, years: r.k.years, start_year: r.k.draft_year, option: r.k.round === 1 });
 // what goes in a year box: the salary, then OPT (1st-round picks) and FA the year after the deal ends
@@ -1030,7 +1045,6 @@ function depthHtml(contracts, allPicks) {
   const s = S.settings;
   const rows = depthRows(contracts.filter((c) => activeIn(c, s.season)), allPicks.filter((k) => k.draft_year === s.season));
   const seasons = range(s.season, s.season + s.max_years - 1);
-  const nStart = (s.lineup || []).length;
   const card = (r) => `
     <div class="tcard">
       <div class="ttop dtile ${tileClass(r)}">
@@ -1040,15 +1054,17 @@ function depthHtml(contracts, allPicks) {
       </div>
       <div class="tyears">${seasons.map((y) => { const c = yearCell(r, y); return `<span class="${c.cls}">${c.text}</span>`; }).join('')}</div>
     </div>`;
-  const column = (title, list) => `
-    <div class="tcol">
-      <div class="tcolhead"><b>${title}</b><div class="tyears hdr">${seasons.map((y) => `<span>'${String(y).slice(2)}</span>`).join('')}</div></div>
+  const head = (title, cls = '') => `<div class="tcolhead ${cls}"><b>${title}</b><div class="tyears hdr">${seasons.map((y) => `<span>'${String(y).slice(2)}</span>`).join('')}</div></div>`;
+  const column = (title, cls, list) => `
+    <div class="tcol ${cls}">
+      ${head(title)}${cls === 'taxi' ? head('', 'thead2') : ''}
       ${list.map(card).join('')}
     </div>`;
   return `
     <div class="tcols">
-      ${column('STARTERS', rows.slice(0, nStart))}
-      ${column('BENCH', rows.slice(nStart))}
+      ${column('STARTERS', 'starters', rows.filter((r) => r.starter))}
+      ${column('BENCH', 'bench', rows.filter((r) => r.slot === 'BN'))}
+      ${column('TAXI', 'taxi', rows.filter((r) => r.slot === 'TAXI'))}
     </div>`;
 }
 
@@ -1078,7 +1094,7 @@ async function viewLeague() {
           <b>${esc(t.name)}</b>
           <span class="lstats"><span>${filled(cap)}/${cap?.roster_size ?? '—'}</span><span>${money(cap?.cap_hit)}</span><span class="${Number(cap?.max_offer) < 0 ? 'neg' : 'accent'}">${money(cap?.max_offer)}</span></span>
         </a>
-        ${rows.map((r, i) => `${i === nStart ? '<div class="lgap"></div>' : ''}
+        ${rows.map((r, i) => `${i === nStart || (r.slot === 'TAXI' && rows[i - 1].slot !== 'TAXI') ? '<div class="lgap"></div>' : ''}
           <div class="ltile ${tileClass(r)} ${r.starter ? 'st' : ''}">
             <span class="lslot">${esc(slotText(r.slot))}</span>
             ${tileInner(r)}
