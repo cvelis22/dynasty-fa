@@ -1001,13 +1001,28 @@ async function viewTeam(teamId, sub) {
       <a href="${base}" class="${salary ? '' : 'on'}">DEPTH CHART</a>
       <a href="${base}/salary" class="${salary ? 'on' : ''}">SALARY</a>
     </div>
-    ${salary ? salaryHtml(contracts, picks, capYears) : depthHtml(contracts, picks)}`;
+    ${salary ? salaryHtml(contracts, picks, capYears, cap) : depthHtml(contracts, picks)}`;
+  // phone: tap a season's bar to see what makes up its number
+  app.querySelectorAll('.cpbars button').forEach((b) => {
+    b.onclick = () => {
+      app.querySelectorAll('.cpbars button').forEach((x) => x.setAttribute('aria-pressed', x === b));
+      app.querySelectorAll('.cptiles').forEach((x) => { x.hidden = x.dataset.capyear !== b.dataset.capyear; });
+    };
+  });
   const pick = document.getElementById('depthTeam');
   if (pick) pick.onchange = (e) => { location.hash = `#/league/${e.target.value}${salary ? '/salary' : ''}`; };
 }
 
-// cap totals by season, then every contract and pick that adds up to them
-function salaryHtml(contracts, picks, capYears) {
+// cap bars by season, then every contract and pick that adds up to them
+function capBar(y, min) {
+  const full = y.total / capFor(y.season);
+  const tint = heat(y.total - min, capFor(y.season)); // same color as the League salary board
+  // the bar's track is the cap; a short bar's number sits above it, so it stays white
+  return `<span class="cbar" style="${tint};background:none"><span class="cfill" style="height:${Math.min(1.06, Math.max(0, full)) * 100}%;${tint}"></span>
+    <b${full < 0.3 ? ' class="low"' : ''}>${money(y.total)}</b></span>
+    <span class="cyear" style="${tint}">${y.season}</span>`;
+}
+function salaryHtml(contracts, picks, capYears, cap) {
   const seasons = capYears.map((y) => y.season);
   const inRange = (d) => d.start_year + d.years - 1 >= seasons[0] && d.start_year <= seasons.at(-1);
   const rows = [
@@ -1016,29 +1031,44 @@ function salaryHtml(contracts, picks, capYears) {
     ...picks.map((k) => ({ k })).filter((r) => inRange(deal(r)))
       .sort((a, b) => a.k.draft_year - b.k.draft_year || a.k.round - b.k.round || a.k.original_team.localeCompare(b.k.original_team)),
   ];
-  const heads = seasons.map((y) => `<th>${y}</th>`).join('');
+  const heads = seasons.map((y) => `<th class="yr"><span class="nfull">${y}</span><span class="nshort">'${String(y).slice(2)}</span></th>`).join('');
   const line = (label, f) => `<tr><td>${label}</td>${capYears.map((y) => `<td>${f(y)}</td>`).join('')}</tr>`;
-  const body = (list) => list.map((r) => `
-        <tr><td>${r.c ? `<b>${esc(r.c.player.name)}</b><small>${pos(r.c.player.position)} ${esc(r.c.player.nfl_team || 'FA')}</small>` : `<b>${esc(pickName(r.k))}</b>`}</td>
-          ${seasons.map((y) => { const c = yearCell(r, y); return `<td><span class="ycell ${c.cls}">${c.text}</span></td>`; }).join('')}</tr>`).join('');
-  const block = (title, list) => (list.length ? `
+  const byCode = Object.fromEntries(Object.values(S.teams).map((t) => [t.pick_code, t.name]));
+  const bar = (y) => capBar(y, y.season === S.settings.season ? Number(cap?.min_deals || 0) : 0);
+  const face = (p) => `<span class="thead">${headshot(p) ? `<img src="${headshot(p)}" alt="" loading="lazy" onerror="this.remove()">` : ''}</span>`;
+  const row = (r) => {
+    const p = r.c?.player;
+    const d = deal(r);
+    return `
+        <tr class="${p ? '' : 'pick'}"><td><div class="scell">${face(p)}<div><b>${esc(p ? p.name : pickName(r.k))}</b>${p ? `<small>${pos(p.position)} ${esc(p.nfl_team || 'FA')}</small>` : ''}</div></div></td>
+          ${p ? `<td class="xtra">${pos(p.position)}</td><td class="xtra">${esc(p.nfl_team || 'FA')}</td><td class="xtra">${p.age ?? '—'}</td>` : `<td class="xtra from" colspan="3">${esc(byCode[r.k.original_team] || r.k.original_team)}</td>`}
+          <td class="xtra">${dealText(d.annual_amount, d.years)}</td>
+          ${seasons.map((y) => { const c = yearCell(r, y); return `<td class="yr"><span class="ycell ${c.cls}">${c.text}</span></td>`; }).join('')}</tr>`;
+  };
+  const block = (title, cols, list) => (list.length ? `
     <div class="card">
       <h3>${title} <span class="count">${list.length}</span></h3>
-      <table class="captable saltable"><tr><th></th>${heads}</tr>${body(list)}</table>
+      <table class="captable saltable"><tr>${cols}<th class="xtra deal">Contract</th>${heads}</tr>${list.map(row).join('')}</table>
     </div>` : '');
   return `
     <div class="card">
       <h3>Cap by season</h3>
+      <div class="capphone">
+        <div class="cpbars">${capYears.map((y) => `<button type="button" data-capyear="${y.season}" aria-pressed="${y.season === S.settings.season}">${bar(y)}</button>`).join('')}</div>
+        ${capYears.map((y) => `<div class="cptiles" data-capyear="${y.season}" ${y.season === S.settings.season ? '' : 'hidden'}>
+          ${[['Salaries', money(y.salaries)], ['Received', Number(y.received) ? money(-y.received) : '—'], ['Dead cap', Number(y.dead) ? money(y.dead) : '—'], ['Salary cap', money(capFor(y.season))]]
+    .map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('')}</div>`).join('')}
+      </div>
       <table class="captable capyears">
-        <tr><th></th>${seasons.map((y) => `<th>${yearHead(y)}</th>`).join('')}</tr>
+        <tr class="cbars"><td>Cap number</td>${capYears.map((y) => `<td>${bar(y)}</td>`).join('')}</tr>
+        ${line('Salary cap', (y) => money(capFor(y.season)))}
         ${line('Salaries + picks', (y) => money(y.salaries))}
         ${line('Received cap', (y) => (Number(y.received) ? money(-y.received) : '—'))}
         ${line('Dead cap', (y) => (Number(y.dead) ? money(y.dead) : '—'))}
-        <tr class="tot"><td>Cap number</td>${capYears.map((y) => `<td><span class="heat" style="${heat(y.total, capFor(y.season))}">${money(y.total)}</span></td>`).join('')}</tr>
       </table>
     </div>
-    ${block('Contracts', rows.filter((r) => r.c))}
-    ${block('Draft picks', rows.filter((r) => r.k))}`;
+    ${block('Contracts', '<th>Player</th><th class="xtra">Pos</th><th class="xtra">Team</th><th class="xtra">Age</th>', rows.filter((r) => r.c))}
+    ${block('Draft picks', '<th>Pick</th><th class="xtra from" colspan="3">From</th>', rows.filter((r) => r.k))}`;
 }
 
 function depthHtml(contracts, allPicks) {
