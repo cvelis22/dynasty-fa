@@ -1,11 +1,12 @@
 // MY GM OFFICE: trade targets, player search and trade approval. Private planning; nothing here changes a roster or alerts anyone.
 // app.js passes its data and helpers in as `h`.
-import { tradeImpact } from './sleeper.js?v=33';
+import { tradeImpact, fetchPoints } from './sleeper.js?v=42';
 
-const FILTERS = () => ({ text: '', pos: [], from: 'others', salary: '', age: '', ends: '', taxi: false, sort: 'salary' });
+const FILTERS = () => ({ text: '', pos: [], from: 'all', minSalary: '', maxSalary: '', minAge: '', maxAge: '', ends: '', taxi: false, sort: 'salary' });
 const NEW_TRADE = (team = null) => ({ id: null, team, partner: null, send: [], get: [], cashOut: {}, cashIn: {} });
 let find = FILTERS();
 let trade = NEW_TRADE();
+let scored = { season: null, points: {} };
 
 export function drawOffice(root, sub, h) {
   const { esc, money, pos, headshot, dealText, pickName, dealEnd, isTaxi, capBar, capFor, teams, caps, capYears, contracts, picks, players, block, season, me, toast, sb, q } = h;
@@ -85,43 +86,49 @@ export function drawOffice(root, sub, h) {
 
   // ---------- Player Search ----------
   const POSITIONS = ['QB', 'RB', 'WR', 'TE', 'K'];
+  const points = (p) => scored.points[p.sleeper_id];
   function results() {
     const t = find.text.trim().toLowerCase();
     const n = (v) => (v === '' ? null : Number(v));
-    const [salary, age, ends] = [n(find.salary), n(find.age), n(find.ends)];
+    const [minSalary, maxSalary, minAge, maxAge, ends] = ['minSalary', 'maxSalary', 'minAge', 'maxAge', 'ends'].map((k) => n(find[k]));
     const amount = (r) => (r.c ? Number(r.c.annual_amount) : -1);
-    const sorts = { salary: (a, b) => amount(b) - amount(a), cheap: (a, b) => amount(a) - amount(b), young: (a, b) => (a.p.age ?? 99) - (b.p.age ?? 99), years: (a, b) => (b.c ? dealEnd(b.c) : 0) - (a.c ? dealEnd(a.c) : 0) };
+    const total = (r) => points(r.p)?.total ?? -Infinity;
+    const sorts = { points: (a, b) => (total(b) === total(a) ? 0 : total(b) - total(a)), old: (a, b) => (b.p.age ?? 0) - (a.p.age ?? 0), salary: (a, b) => amount(b) - amount(a), cheap: (a, b) => amount(a) - amount(b), young: (a, b) => (a.p.age ?? 99) - (b.p.age ?? 99), years: (a, b) => (b.c ? dealEnd(b.c) : 0) - (a.c ? dealEnd(a.c) : 0) };
     return players.map((p) => ({ p, c: deal.get(p.id) })).filter(({ p, c }) =>
       (!t || p.name.toLowerCase().includes(t)) && (!find.pos.length || find.pos.includes(p.position))
       && (find.from === 'all' || (find.from === 'others' ? c && c.team_id !== me : find.from === 'fa' ? !c : find.from === 'block' ? c && c.team_id !== me && onBlock.has(`c${c.id}`) : String(c?.team_id) === find.from))
-      && (salary == null || !c || Number(c.annual_amount) <= salary) && (age == null || (p.age != null && p.age <= age))
+      && (minSalary == null || (c && Number(c.annual_amount) >= minSalary)) && (maxSalary == null || (c && Number(c.annual_amount) <= maxSalary))
+      && (minAge == null || (p.age != null && p.age >= minAge)) && (maxAge == null || (p.age != null && p.age <= maxAge))
       && (ends == null || (c && dealEnd(c) >= ends)) && (!find.taxi || isTaxi(p)))
       .sort((a, b) => sorts[find.sort](a, b) || a.p.name.localeCompare(b.p.name));
   }
   const resultsHtml = () => {
     const list = results();
-    return `<h3>Players <span class="count">${list.length}</span></h3>${list.slice(0, 100).map(({ p, c }) => `
+    return `<h3>Players <span class="count">${list.length}</span></h3>
+      <div class="ofound ohead"><span></span><span>Player</span><span>Pos</span><span>NFL</span><span>Age</span><span>${scored.season || ''} Pts</span><span>Team</span><span>Contract</span><span></span><span></span></div>
+      ${list.map(({ p, c }) => `
       <div class="orow ofound">
         ${face(p)}
         <div class="oname"><b>${esc(p.name)}</b></div>
         <div>${pos(p.position)}</div><div>${esc(p.nfl_team || 'FA')}</div><div>${p.age ?? '—'}</div>
+        <div class="odeal">${points(p) ? `<b>${points(p).total.toFixed(1)}</b><small>${(points(p).total / points(p).games).toFixed(1)}/gm</small>` : '<b>—</b>'}</div>
         <div class="oteam">${c ? name(c.team_id) : 'Free agent'}${c && onBlock.has(`c${c.id}`) ? '<i class="oblock">ON THE BLOCK</i>' : ''}</div>
         <div class="odeal">${c ? `<b>${dealText(c.annual_amount, c.years)}</b><small>thru ${dealEnd(c)}</small>` : '<b>—</b>'}</div>
-        ${c && c.team_id !== me ? `<button type="button" class="ghost tiny" data-do="build" data-id="${p.id}">Mock trade</button>` : '<span></span>'}
+        ${c && c.team_id !== me ? `<button type="button" class="ghost tiny" data-do="build" data-id="${p.id}" aria-label="Mock trade for ${esc(p.name)}">+ Trade</button>` : '<span></span>'}
         ${star(p.id)}
       </div>`).join('') || '<p class="empty">No players match.</p>'}`;
   };
   const option = (v, text, on) => `<option value="${v}" ${String(v) === String(on) ? 'selected' : ''}>${text}</option>`;
+  const between = (label, k) => `<div class="obetween"><b>${label}</b>${['min', 'max'].map((m) => `<input name="${m}${k}" type="number" min="1" inputmode="numeric" value="${find[m + k]}" placeholder="${m === 'min' ? 'Min' : 'Max'}${k === 'Salary' ? ' $' : ''}" aria-label="${m === 'min' ? 'Lowest' : 'Highest'} ${label.toLowerCase()}">`).join('')}</div>`;
   const searchHtml = () => `
     <div class="osearch">
       <form class="card ofilters" id="ofilters">
         <input name="text" type="search" value="${esc(find.text)}" placeholder="Player name" aria-label="Player name" autocomplete="off">
         <div class="opos">${POSITIONS.map((p) => `<button type="button" class="mfilter pf-${p} ${find.pos.includes(p) ? 'on' : ''}" data-do="pos" data-id="${p}" aria-pressed="${find.pos.includes(p)}">${p}</button>`).join('')}</div>
-        <label>Team<select name="from">${option('others', 'Other teams', find.from)}${option('block', 'On the trade block', find.from)}${option('fa', 'Free agents', find.from)}${option('all', 'Everyone', find.from)}${Object.values(teams).sort((a, b) => a.sort_order - b.sort_order).map((t) => option(t.id, esc(t.name), find.from)).join('')}</select></label>
-        <div class="row2"><label>Max salary<input name="salary" type="number" min="1" inputmode="numeric" value="${find.salary}"></label>
-        <label>Max age<input name="age" type="number" min="20" inputmode="numeric" value="${find.age}"></label></div>
+        <label>Team<select name="from">${option('all', 'Everyone', find.from)}${option('others', 'Other teams', find.from)}${option('block', 'On the trade block', find.from)}${option('fa', 'Free agents', find.from)}${Object.values(teams).sort((a, b) => a.sort_order - b.sort_order).map((t) => option(t.id, esc(t.name), find.from)).join('')}</select></label>
+        ${between('Contract', 'Salary')}${between('Age', 'Age')}
         <label>Signed through<select name="ends">${option('', 'Any year', find.ends)}${seasons.slice(0, 4).map((y) => option(y, `${y} or later`, find.ends)).join('')}</select></label>
-        <label>Sort by<select name="sort">${option('salary', 'Highest salary', find.sort)}${option('cheap', 'Lowest salary', find.sort)}${option('young', 'Youngest', find.sort)}${option('years', 'Most years left', find.sort)}</select></label>
+        <label>Sort by<select name="sort">${option('points', 'Most points', find.sort)}${option('salary', 'Highest salary', find.sort)}${option('cheap', 'Lowest salary', find.sort)}${option('young', 'Youngest', find.sort)}${option('old', 'Oldest', find.sort)}${option('years', 'Most years left', find.sort)}</select></label>
         <label class="check"><input type="checkbox" name="taxi" ${find.taxi ? 'checked' : ''}><span>Taxi eligible</span></label>
         <button type="button" class="ghost wide" data-do="clear">Clear</button>
       </form>
@@ -186,6 +193,10 @@ export function drawOffice(root, sub, h) {
   const el = (id) => root.querySelector(`#${id}`);
   const refreshTrade = () => { el('overdict').innerHTML = verdictHtml(); el('oimpacts').innerHTML = impactHtml(); };
   draw();
+  if (current === 'search' && !scored.season) {
+    fetchPoints(h.sleeperLeague).then((s) => { scored = s; if (root.isConnected) el('oresults').innerHTML = resultsHtml(); })
+      .catch(() => toast("Couldn't load points from Sleeper.", 'bad'));
+  }
 
   const acts = {
     star(id) {

@@ -874,7 +874,12 @@ h1, h2, h3, button, .brand span, .seg a, .subtabs a, .mtitle, .mtabs a, .mfilter
   .ofilters label { font-size: .84rem; }
   .opos { display: flex; gap: 5px; margin: 12px 0; }
   .opos .mfilter { flex: 1; padding: 7px 0; }
-  .ofound { grid-template-columns: 38px minmax(0, 1.3fr) 44px 40px 28px minmax(0, 1fr) 84px 104px 34px; }
+  .ofound { grid-template-columns: 38px minmax(0, 1.25fr) 38px 36px 26px 54px minmax(0, 1fr) 74px 74px 34px; gap: 4px 9px; }
+  .ofound button.tiny { padding: 6px 4px; white-space: nowrap; }
+  .ohead { display: grid; padding: 0 4px 6px; font-size: .74rem; font-weight: 700; color: var(--muted); }
+  .obetween { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; margin-bottom: 14px; }
+  .obetween b { grid-column: 1 / -1; font-size: .84rem; font-weight: 600; color: var(--text2); }
+  .obetween input { margin: 0; min-width: 0; }
   .obuild { display: grid; grid-template-columns: minmax(0, 1fr) 290px minmax(0, 1fr); gap: 10px; margin-bottom: 12px; }
   .obuild .card { margin: 0; min-width: 0; }
   .oside { display: flex; flex-direction: column; }

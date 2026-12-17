@@ -1,8 +1,8 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { SUPABASE_URL, SUPABASE_KEY, LEAGUE_NAME, MONEY } from './config.js?v=23';
 import { ICONS, SILHOUETTE } from './icons.js?v=28';
-import { fetchSleeper, compareSleeper, fetchMoves, findPickups, readTrade, tradeImpact, releaseCost, fetchDraftOrderData, draftOrder, fetchSeason, seasonStandings } from './sleeper.js?v=33';
-import { drawOffice } from './office.js?v=41';
+import { fetchSleeper, compareSleeper, fetchMoves, findPickups, readTrade, tradeImpact, releaseCost, fetchDraftOrderData, draftOrder, fetchSeason, seasonStandings } from './sleeper.js?v=42';
+import { drawOffice } from './office.js?v=42';
 import { ROOKIES } from './rookies.js?v=26';
 import { GOLD_DEFS, TROPHIES, swettsCup } from './trophies.js?v=36';
 
@@ -986,7 +986,7 @@ async function viewOffice(sub) {
   if (left()) return;
   app.innerHTML = `${orgHead(S.myTeam)}${teamTabs('#/org', 'office', true)}<div id="office"></div>`;
   drawOffice(document.getElementById('office'), sub || '', {
-    esc, money, pos, headshot, dealText, pickName, dealEnd, isTaxi, capBar, capFor, toast, contracts, picks, capYears, players, block, targets, trades, sb, q,
+    esc, money, pos, headshot, dealText, pickName, dealEnd, isTaxi, capBar, capFor, toast, contracts, picks, capYears, players, block, targets, trades, sb, q, sleeperLeague: S.settings.sleeper_league_id,
     teams: S.teams, caps: S.caps, season: S.settings.season, me: myTeamId(),
   });
 }

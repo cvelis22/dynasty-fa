@@ -43,6 +43,34 @@ export function compareSleeper({ teams, contracts, picks, rosters, traded }) {
   return { matched, moved, unrostered, uncontracted, pickDiffs };
 }
 
+// NFL regular-season points for every player under this league's own scoring: { season, points: { sleeper_id: { total, games } } }
+let pointsCache = null;
+export function fetchPoints(leagueId) {
+  if (pointsCache?.id === leagueId) return pointsCache.load;
+  const get = async (path) => {
+    const res = await fetch(`${SLEEPER_API}${path}`);
+    if (!res.ok) throw new Error(`Sleeper didn't answer (${res.status}).`);
+    return res.json();
+  };
+  const load = (async () => {
+    const league = await get(`/league/${encodeURIComponent(leagueId)}`);
+    const rules = Object.entries(league.scoring_settings).filter(([, v]) => v);
+    // before a new season's first game, last season's points are the latest
+    for (const season of [Number(league.season), Number(league.season) - 1]) {
+      const stats = await get(`/stats/nfl/regular/${season}`);
+      const points = {};
+      for (const [id, s] of Object.entries(stats || {})) {
+        if (s.gp) points[id] = { total: rules.reduce((sum, [k, v]) => sum + v * (s[k] || 0), 0), games: s.gp };
+      }
+      if (Object.keys(points).length) return { season, points };
+    }
+    return { season: null, points: {} };
+  })();
+  pointsCache = { id: leagueId, load };
+  load.catch(() => { pointsCache = null; });
+  return load;
+}
+
 // standings and playoff brackets of the season that sets the order for `draftSeason`'s rookie draft (the season before it)
 export async function fetchDraftOrderData(leagueId, draftSeason) {
   const get = async (id, path) => {
