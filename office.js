@@ -1,4 +1,4 @@
-// MY GM OFFICE: trade targets, player search and trade approval. Private planning; nothing here changes a roster or alerts anyone.
+// MY GM OFFICE: trade targets, player search, trade approval and signings. Private planning; nothing here changes a roster or alerts anyone.
 // app.js passes its data and helpers in as `h`.
 import { tradeImpact, fetchPoints } from './sleeper.js?v=42';
 
@@ -6,15 +6,23 @@ const FILTERS = () => ({ text: '', pos: [], from: 'all', minSalary: '', maxSalar
 const NEW_TRADE = (team = null) => ({ id: null, team, partner: null, send: [], get: [], cashOut: {}, cashIn: {} });
 let find = FILTERS();
 let trade = NEW_TRADE();
+const NEW_PLAN = (team = null) => ({ id: null, team, name: '', signings: [] });
+let plan = NEW_PLAN();
+let pool = { text: '', pos: [], sort: 'points' };
+// what a contract is worth in bidding (same formula as the league sheet and the database)
+const worth = (annual, years) => years * annual - 0.3 * annual * (years - 1) ** 1.5;
 let scored = { season: null, points: {} };
 
 export function drawOffice(root, sub, h) {
-  const { esc, money, pos, headshot, dealText, pickName, dealEnd, isTaxi, capBar, capFor, teams, caps, capYears, contracts, picks, players, block, season, me, toast, sb, q } = h;
+  const { esc, money, pos, headshot, dealText, pickName, dealEnd, isTaxi, capBar, capFor, teams, caps, capYears, contracts, picks, players, block, season, maxYears, auctions, me, toast, sb, q } = h;
   const seasons = [0, 1, 2, 3, 4].map((i) => season + i);
   if (trade.team !== me) trade = NEW_TRADE(me);
+  if (plan.team !== me) plan = NEW_PLAN(me);
   const data = {
     targets: h.targets.map((t) => ({ player: t.player_id, note: t.note })),
     trades: h.trades.filter((t) => t.team_id === me).map((t) => ({ ...NEW_TRADE(me), ...t.details, id: t.id, partner: t.partner_id })),
+    prices: { lows: [1, 6, 11, 21, 31], players: {}, ...h.prices },
+    plans: h.plans.filter((p) => p.team_id === me).map((p) => ({ id: p.id, team: me, name: p.name, signings: p.signings })),
   };
   // keeps a change in the database; says so if it didn't stick
   const keep = (query) => q(query).catch((e) => { toast(`Not saved: ${e.message}`, 'bad'); throw e; });
@@ -63,10 +71,32 @@ export function drawOffice(root, sub, h) {
     const later = sides.flatMap((s) => s.years.slice(1).filter((y) => y.over).map((y) => `${teams[s.id].name}: cut ${money(y.over)} before ${y.season} free agency`));
     return { sides, stop, later, empty: !items.length || !t.partner };
   }
-  const stamp = (r) => (r.empty ? '<span class="ostamp idle">No deal yet</span>' : r.stop.length ? '<span class="ostamp no">Invalid</span>' : '<span class="ostamp yes">Valid</span>');
+  const stamp = (r) => (r.empty ? `<span class="ostamp idle">${r.sides?.length === 1 ? 'No signings yet' : 'No deal yet'}</span>` : r.stop.length ? '<span class="ostamp no">Invalid</span>' : '<span class="ostamp yes">Valid</span>');
   const reasons = (r) => (r.empty ? '' : `<ul class="owhy">${r.stop.map((x) => `<li class="no">${esc(x)}</li>`).join('')}${r.later.map((x) => `<li class="later">${esc(x)}</li>`).join('')}</ul>`);
   const label = (a) => { const x = asset(a); return x ? (a[0] === 'c' ? x.player.name : pickName(x)) : 'Gone'; };
   const sums = (t, which) => [...t[which].map(label), ...Object.entries(which === 'send' ? t.cashOut : t.cashIn).filter(([, v]) => Number(v)).map(([y, v]) => `${money(v)} cash (${y})`)];
+
+  // ---------- does a set of signings work? ----------
+  const player = new Map(players.map((p) => [p.id, p]));
+  function checkPlan(p) {
+    const deals = p.signings.filter((s) => player.has(s.player));
+    const years = seasons.map((y, i) => {
+      const was = Number(capYears.find((r) => r.team_id === me && r.season === y)?.total || 0);
+      const total = was + deals.reduce((sum, s) => sum + (i < s.years ? Number(s.annual) : 0), 0);
+      const min = i ? 0 : Number(caps[me]?.min_deals || 0) + deals.filter((s) => s.years === 1 && Number(s.annual) === 1).length;
+      return { season: y, was, total, min, over: Math.max(0, total - min - capFor(y)) };
+    });
+    const size = caps[me]?.roster_size || 0;
+    const roster = size - (caps[me]?.roster_open || 0) + deals.length;
+    const full = Math.max(0, roster - size);
+    const stop = [
+      ...deals.filter((s) => deal.has(s.player)).map((s) => `${player.get(s.player).name} is signed by ${teams[deal.get(s.player).team_id].name}`),
+      years[0].over && `${money(years[0].over)} over the ${season} cap`,
+      full && `${full} over the roster limit`,
+    ].filter(Boolean);
+    const later = years.slice(1).filter((y) => y.over).map((y) => `Cut ${money(y.over)} before ${y.season} free agency`);
+    return { sides: [{ id: me, years, roster, size, full }], stop, later, empty: !deals.length };
+  }
 
   // ---------- Trade Targets ----------
   function targetsHtml() {
@@ -79,7 +109,7 @@ export function drawOffice(root, sub, h) {
         <div class="oteam">${c ? name(c.team_id) : 'Free agent'}${c && onBlock.has(`c${c.id}`) ? '<i class="oblock">ON THE BLOCK</i>' : ''}</div>
         <div class="odeal">${c ? `<b>${dealText(c.annual_amount, c.years)}</b><small>thru ${dealEnd(c)}</small>` : '<b>—</b>'}</div>
         <input class="onote" data-note="${p.id}" maxlength="140" value="${esc(t.note || '')}" placeholder="Note" aria-label="Note on ${esc(p.name)}" autocomplete="off">
-        ${c && c.team_id !== me ? `<button type="button" class="primary tiny deskonly" data-do="build" data-id="${p.id}">Mock trade</button>` : '<span class="deskonly"></span>'}
+        ${c && c.team_id !== me ? `<button type="button" class="primary tiny deskonly" data-do="build" data-id="${p.id}">Mock trade</button>` : c ? '<span class="deskonly"></span>' : `<button type="button" class="primary tiny deskonly" data-do="sign" data-id="${p.id}">Plan signing</button>`}
         ${star(p.id)}
       </div>`).join('')}</div>`;
   }
@@ -111,7 +141,7 @@ export function drawOffice(root, sub, h) {
         <div>${pos(p.position)}</div><div>${esc(p.nfl_team || 'FA')}</div><div>${p.age ?? '—'}</div>
         <div class="oteam">${c ? name(c.team_id) : 'Free agent'}${c && onBlock.has(`c${c.id}`) ? '<i class="oblock">ON THE BLOCK</i>' : ''}</div>
         <div class="odeal">${c ? `<b>${dealText(c.annual_amount, c.years)}</b><small>thru ${dealEnd(c)}</small>` : '<b>—</b>'}</div>
-        ${c && c.team_id !== me ? `<button type="button" class="ghost tiny" data-do="build" data-id="${p.id}" aria-label="Mock trade for ${esc(p.name)}">+ Trade</button>` : '<span></span>'}
+        ${c && c.team_id !== me ? `<button type="button" class="ghost tiny" data-do="build" data-id="${p.id}" aria-label="Mock trade for ${esc(p.name)}">+ Trade</button>` : c ? '<span></span>' : `<button type="button" class="ghost tiny" data-do="sign" data-id="${p.id}" aria-label="Plan a signing for ${esc(p.name)}">+ Sign</button>`}
         ${star(p.id)}
       </div>`).join('') || '<p class="empty">No players match.</p>'}`;
   };
@@ -159,7 +189,7 @@ export function drawOffice(root, sub, h) {
       <div class="oget">${haul(me, 'get', 'cashIn')}<span class="oarrows" aria-hidden="true">⇅</span>${haul(trade.partner, 'send', 'cashOut')}</div>
       <div class="btnrow"><button type="button" class="primary" data-do="save" ${r.empty ? 'disabled' : ''}>${trade.id ? 'Save changes' : 'Save mock trade'}</button><button type="button" class="ghost" data-do="new">Start over</button></div>`;
   };
-  const impactHtml = () => check(trade).sides.map((s) => `
+  const impactHtml = (r) => r.sides.map((s) => `
       <div class="card oimpact">
         <h3>${name(s.id)}<span class="oroster ${s.full ? 'no' : ''}">${s.roster}/${s.size}</span></h3>
         <div class="cpbars">${s.years.map((y) => {
@@ -178,22 +208,146 @@ export function drawOffice(root, sub, h) {
       <div class="card overdict" id="overdict">${verdictHtml()}</div>
       <div class="card oside"><select id="opartner" aria-label="Trade with"><option value="">Trade with…</option>${others.map((t) => option(t.id, esc(t.name), trade.partner)).join('')}</select><div class="oroll" id="oroll-get">${rosterHtml(trade.partner, 'get')}</div>${cashHtml('cashIn')}</div>
     </div>
-    <div class="oimpacts deskonly" id="oimpacts">${impactHtml()}</div>
+    <div class="oimpacts deskonly" id="oimpacts">${impactHtml(check(trade))}</div>
     <div id="osaved">${savedHtml() || '<p class="empty phonetrades">No mock trades yet.</p>'}</div>`;
 
-  const TABS = [['', 'TRADE TARGETS'], ['search', 'PLAYER SEARCH'], ['trade', 'TRADE APPROVAL']];
+  // ---------- Signings ----------
+  const highBid = new Map(auctions.filter((a) => a.status === 'open').map((a) => [a.player?.id ?? a.player_id, a.high]));
+  // price ranges: lows[r] is where each one starts; players holds the most you'd go, [salary, years]
+  const { prices } = data;
+  const YEARS = [1, 2, 3, 4].slice(0, maxYears);
+  const RANGES = prices.lows.map((_, r) => r).reverse();
+  const maxOf = (pid) => prices.players[pid] || null;
+  const maxWorth = (pid) => (maxOf(pid) ? worth(...maxOf(pid)) : 0);
+  const cents = (v) => money(Math.round(v * 100) / 100);
+  // a player lands in the range their max salary falls in
+  const rangeOf = (pid) => (maxOf(pid) ? prices.lows.findLastIndex((low) => low <= maxOf(pid)[0]) : null);
+  const rangeTop = (r) => (r + 1 < prices.lows.length ? prices.lows[r + 1] - 1 : null);
+  const rangeText = (r) => (!rangeTop(r) ? `$${prices.lows[r]}+` : rangeTop(r) === prices.lows[r] ? `$${prices.lows[r]}` : `$${prices.lows[r]}–${rangeTop(r)}`);
+  let saving = Promise.resolve();
+  const savePrices = () => {
+    const row = structuredClone({ lows: prices.lows, players: prices.players });
+    saving = saving.then(() => keep(sb.from('gm_prices').upsert(row, { onConflict: 'user_id' }))).catch(() => {});
+  };
+  // a new signing starts at the most you'd go
+  const newSigning = (pid) => { const [annual, years] = maxOf(pid) || [1, 1]; return { player: pid, annual, years }; };
+  const inPlan = (pid) => plan.signings.some((s) => s.player === pid);
+  const poolHtml = () => {
+    const t = pool.text.trim().toLowerCase();
+    const total = (p) => points(p)?.total ?? -1;
+    const sorts = { points: (a, b) => total(b) - total(a), young: (a, b) => (a.age ?? 99) - (b.age ?? 99), name: () => 0 };
+    const list = players.filter((p) => !deal.has(p.id) && (!t || p.name.toLowerCase().includes(t)) && (!pool.pos.length || pool.pos.includes(p.position)))
+      .sort((a, b) => maxWorth(b.id) - maxWorth(a.id) || sorts[pool.sort](a, b) || a.name.localeCompare(b.name));
+    const row = (p) => {
+      const bid = highBid.get(p.id), max = maxOf(p.id);
+      return `<div class="ofree ${inPlan(p.id) ? 'on' : ''}" data-key="${p.id}"><button type="button" class="oasset" data-do="sign" data-id="${p.id}" aria-pressed="${inPlan(p.id)}">
+        <i class="oplus"></i>${face(p)}<span class="oname"><b>${esc(p.name)}</b>${bid ? `<small class="obid ${max ? (Number(bid.contract_value) < maxWorth(p.id) ? 'beats' : 'loses') : ''}">High bid ${dealText(bid.annual_amount, bid.years)}</small>` : ''}</span>${pos(p.position)}<span>${esc(p.nfl_team || 'FA')}</span><span>${p.age ?? '—'}</span></button>
+        <div class="omax ${max ? 'set' : ''}"><span>$</span><input type="number" min="1" inputmode="numeric" placeholder="Max" data-max="${p.id}" value="${max?.[0] ?? ''}" aria-label="Most you would pay ${esc(p.name)}"><select data-len="${p.id}" aria-label="Years for ${esc(p.name)}">${YEARS.map((y) => option(y, `${y}yr`, max?.[1] ?? 1)).join('')}</select>${max ? `<small>Value ${cents(maxWorth(p.id))}</small>` : ''}</div></div>`;
+    };
+    const filtered = t || pool.pos.length;
+    const groups = [...RANGES, null].map((r) => {
+      const inside = list.filter((p) => rangeOf(p.id) === r);
+      if (!inside.length && (filtered || r == null)) return '';
+      return `<div class="orange ${r == null ? 'none' : ''}" data-key="r${r}">${r == null ? '<b>No price yet</b>' : `<b>$${r ? `<input type="number" min="${r + 1}" inputmode="numeric" data-low="${r}" value="${prices.lows[r]}" aria-label="Range starts at">` : prices.lows[0]}<span>${!rangeTop(r) ? 'and up' : rangeTop(r) > prices.lows[r] ? `to $${rangeTop(r)}` : ''}</span></b>`}<span class="count">${inside.length}</span></div>${inside.map(row).join('')}`;
+    }).join('');
+    return groups || '<p class="empty">No players match.</p>';
+  };
+  // moves one player to their new spot and leaves the rest of the list alone, so a click or tab into another row still lands
+  let pressed = null;
+  const settle = (pid) => {
+    const list = el('opoollist');
+    const anchor = list.contains(pressed) ? pressed : list.contains(document.activeElement) ? document.activeElement : null;
+    const was = anchor?.getBoundingClientRect().top;
+    const fresh = document.createElement('div');
+    fresh.innerHTML = poolHtml();
+    const at = new Map([...list.children].map((n) => [n.dataset.key, n]));
+    at.get(String(pid))?.remove();
+    at.delete(String(pid));
+    let next = null;
+    [...fresh.children].reverse().forEach((n) => {
+      const have = at.get(n.dataset.key);
+      at.delete(n.dataset.key);
+      if (have) {
+        const count = have.querySelector('.count');
+        if (count) count.textContent = n.querySelector('.count').textContent;
+        next = have;
+      } else { list.insertBefore(n, next); next = n; }
+    });
+    at.forEach((n) => n.remove());
+    if (anchor?.isConnected) list.scrollTop += anchor.getBoundingClientRect().top - was;
+    const s = plan.signings.find((x) => x.player === pid);
+    if (s) root.querySelector(`[data-sign="${pid}"] .onotes`).innerHTML = offerNote(s);
+  };
+  let moved = null;
+  root.addEventListener('pointerdown', (e) => { pressed = e.target; });
+  root.addEventListener('keydown', (e) => { pressed = null; if (e.key === 'Enter' && e.target.dataset.max) e.target.blur(); });
+  root.addEventListener('focusout', (e) => {
+    const row = e.target.closest('.ofree');
+    if (moved == null || !row || row.contains(e.relatedTarget)) return;
+    const pid = moved;
+    moved = null;
+    settle(pid);
+  });
+  // against a live auction: does this offer beat the high bid?
+  const offerNote = (s) => {
+    const bid = highBid.get(s.player);
+    const v = worth(Number(s.annual), s.years);
+    const max = maxOf(s.player);
+    return `<span>Value <b>${cents(v)}</b></span>${max ? `<span class="${v > worth(...max) ? 'loses' : ''}">Max ${dealText(...max)}</span>` : ''}${bid ? `<span class="${v > Number(bid.contract_value) ? 'beats' : 'loses'}">High bid ${dealText(bid.annual_amount, bid.years)}</span>` : ''}`;
+  };
+  const signingsHtml = () => plan.signings.filter((s) => player.has(s.player)).map((s) => {
+    const p = player.get(s.player);
+    return `<div class="osign hp-${esc(p.position)}" data-sign="${p.id}">
+        ${face(p)}<div class="oname"><b>${esc(p.name)}</b><small>${pos(p.position)} ${esc(p.nfl_team || 'FA')}</small></div>
+        <label class="oamount"><span>$</span><input type="number" min="1" inputmode="numeric" data-amount="${p.id}" value="${s.annual}" aria-label="Salary for ${esc(p.name)}"></label>
+        <div class="olen" role="group" aria-label="Years">${YEARS.map((y) => `<button type="button" class="${y === s.years ? 'on' : ''}" data-do="years" data-player="${p.id}" data-id="${y}" aria-pressed="${y === s.years}">${y}yr</button>`).join('')}</div>
+        <button type="button" class="ox" data-do="sign" data-id="${p.id}" aria-label="Take out ${esc(p.name)}">×</button>
+        <div class="onotes">${offerNote(s)}</div>
+      </div>`;
+  }).join('') || '<div class="ohaul none"></div>';
+  const planTop = () => { const r = checkPlan(plan); return `${stamp(r)}${reasons(r)}`; };
+  const savedPlansHtml = () => (data.plans.length ? `<div class="card olist osaved"><h3>Saved plans <span class="count">${data.plans.length}</span></h3>${data.plans.map((p) => {
+    const r = checkPlan(p);
+    return `<div class="osavedrow">${stamp(r)}<div class="oplan"><b>${esc(p.name || 'Plan')}</b><ul>${p.signings.filter((s) => player.has(s.player)).map((s) => `<li>${pos(player.get(s.player).position)} ${esc(player.get(s.player).name)} <em>${dealText(s.annual, s.years)}</em></li>`).join('')}</ul>${reasons(r)}</div>
+        <div class="oacts"><button type="button" class="ghost tiny deskonly" data-do="openplan" data-id="${p.id}">Open</button><button type="button" class="danger tiny" data-do="deleteplan" data-id="${p.id}">Delete</button></div></div>`;
+  }).join('')}</div>` : '');
+  const rangesHtml = () => {
+    const rows = RANGES.map((r) => [r, players.filter((p) => !deal.has(p.id) && rangeOf(p.id) === r).sort((a, b) => maxWorth(b.id) - maxWorth(a.id) || a.name.localeCompare(b.name))]).filter(([, l]) => l.length);
+    return rows.length ? `<div class="card olist phonetrades"><h3>Price ranges</h3>${rows.map(([r, l]) => `<div class="orange"><b>${rangeText(r)}</b><span class="count">${l.length}</span></div>${l.map((p) => `<div class="orangerow">${face(p)}<span class="oname"><b>${esc(p.name)}</b></span>${pos(p.position)}<span>${esc(p.nfl_team || 'FA')}</span><span class="odeal">${dealText(...maxOf(p.id))}</span></div>`).join('')}`).join('')}</div>` : '';
+  };
+  const signHtml = () => `
+    <div class="oplanner deskonly">
+      <div class="card oside">
+        <div class="opool"><h3>Free Agents</h3><input id="opooltext" type="search" value="${esc(pool.text)}" placeholder="Player name" aria-label="Player name" autocomplete="off">
+          <select id="opoolsort" aria-label="Sort by">${option('points', 'Most points', pool.sort)}${option('young', 'Youngest', pool.sort)}${option('name', 'Name', pool.sort)}</select></div>
+        <div class="opos">${POSITIONS.map((p) => `<button type="button" class="mfilter pf-${p} ${pool.pos.includes(p) ? 'on' : ''}" data-do="poolpos" data-id="${p}" aria-pressed="${pool.pos.includes(p)}">${p}</button>`).join('')}</div>
+        <div class="oroll" id="opoollist">${poolHtml()}</div>
+      </div>
+      <div class="card overdict"><div id="oplantop">${planTop()}</div>
+        <div class="osigns">${signingsHtml()}</div>
+        <div class="osaveplan"><input id="oplanname" maxlength="40" value="${esc(plan.name)}" placeholder="Plan name" aria-label="Plan name" autocomplete="off">
+          <button type="button" class="primary" data-do="saveplan" ${plan.signings.length ? '' : 'disabled'}>${plan.id ? 'Save changes' : 'Save plan'}</button><button type="button" class="ghost" data-do="newplan">Start over</button></div>
+      </div>
+    </div>
+    <div class="oimpacts oone deskonly" id="oimpacts">${impactHtml(checkPlan(plan))}</div>
+    <div>${savedPlansHtml() || '<p class="empty phonetrades">No saved plans yet.</p>'}${rangesHtml()}</div>`;
+  const refreshPlan = () => { el('oplantop').innerHTML = planTop(); el('oimpacts').innerHTML = impactHtml(checkPlan(plan)); };
+  // redraw without losing the player list's place
+  const redrawPlan = () => { const at = el('opoollist')?.scrollTop || 0; draw(); if (el('opoollist')) el('opoollist').scrollTop = at; };
+
+  const TABS = [['', 'TRADE TARGETS', 'TARGETS'], ['search', 'PLAYER SEARCH'], ['trade', 'TRADE APPROVAL', 'TRADES'], ['sign', 'SIGNINGS', 'SIGNINGS']];
   const current = TABS.some(([k]) => k === sub) ? sub : '';
   const draw = () => {
-    root.innerHTML = `<div class="seg full oseg">${TABS.map(([k, text]) => `<a href="#/org/office${k && `/${k}`}" class="${k === current ? 'on' : ''} ${k === 'search' ? 'deskonly' : ''}">${text}</a>`).join('')}</div>
-      ${current === 'search' ? searchHtml() : current === 'trade' ? tradeHtml() : targetsHtml()}`;
+    root.innerHTML = `<div class="seg full oseg">${TABS.map(([k, text, short]) => `<a href="#/org/office${k && `/${k}`}" class="${k === current ? 'on' : ''} ${k === 'search' ? 'deskonly' : ''}"><span class="deskonly">${text}</span><span class="ophone">${short || ''}</span></a>`).join('')}</div>
+      ${current === 'search' ? searchHtml() : current === 'sign' ? signHtml() : current === 'trade' ? tradeHtml() : targetsHtml()}`;
   };
   const el = (id) => root.querySelector(`#${id}`);
-  const refreshTrade = () => { el('overdict').innerHTML = verdictHtml(); el('oimpacts').innerHTML = impactHtml(); };
+  const refreshTrade = () => { el('overdict').innerHTML = verdictHtml(); el('oimpacts').innerHTML = impactHtml(check(trade)); };
   draw();
   // points load the first time someone sorts by them
   const needPoints = () => {
-    if (current !== 'search' || find.sort !== 'points' || scored.season) return;
-    fetchPoints(h.sleeperLeague).then((s) => { scored = s; if (root.isConnected) el('oresults').innerHTML = resultsHtml(); })
+    if (scored.season || !((current === 'search' && find.sort === 'points') || (current === 'sign' && pool.sort === 'points' && matchMedia('(min-width: 900px)').matches))) return;
+    fetchPoints(h.sleeperLeague).then((s) => { scored = s; if (!root.isConnected) return; if (current === 'sign') el('opoollist').innerHTML = poolHtml(); else el('oresults').innerHTML = resultsHtml(); })
       .catch(() => toast("Couldn't load points from Sleeper.", 'bad'));
   };
   needPoints();
@@ -245,6 +399,41 @@ export function drawOffice(root, sub, h) {
     },
     new() { trade = NEW_TRADE(me); draw(); },
     open(id) { trade = structuredClone(data.trades.find((t) => t.id === Number(id))); draw(); window.scrollTo(0, 0); },
+    sign(id) {
+      const pid = Number(id);
+      if (current !== 'sign') {
+        if (!inPlan(pid)) plan.signings.push(newSigning(pid));
+        location.hash = '#/org/office/sign';
+        return;
+      }
+      if (inPlan(pid)) plan.signings = plan.signings.filter((s) => s.player !== pid);
+      else plan.signings.push(newSigning(pid));
+      redrawPlan();
+    },
+    years(y, b) { plan.signings.find((s) => s.player === Number(b.dataset.player)).years = Number(y); redrawPlan(); },
+    poolpos(p) { pool.pos = pool.pos.includes(p) ? pool.pos.filter((x) => x !== p) : [...pool.pos, p]; draw(); },
+    async saveplan(_, b) {
+      b.disabled = true;
+      const row = { team_id: me, name: plan.name.trim() || `Plan ${data.plans.length + (plan.id ? 0 : 1)}`, signings: plan.signings };
+      let p;
+      try {
+        if (plan.id) await keep(sb.from('gm_plans').update(row).eq('id', plan.id));
+        const id = plan.id || (await keep(sb.from('gm_plans').insert(row).select('id').single())).id;
+        p = { id, team: me, name: row.name, signings: row.signings };
+      } catch { b.disabled = false; return; }
+      data.plans = plan.id ? data.plans.map((x) => (x.id === p.id ? p : x)) : [p, ...data.plans];
+      plan = NEW_PLAN(me);
+      toast('Plan saved.', 'good');
+      draw();
+    },
+    newplan() { plan = NEW_PLAN(me); draw(); },
+    openplan(id) { plan = structuredClone(data.plans.find((p) => p.id === Number(id))); draw(); window.scrollTo(0, 0); },
+    async deleteplan(id) {
+      try { await keep(sb.from('gm_plans').delete().eq('id', Number(id))); } catch { return; }
+      data.plans = data.plans.filter((p) => p.id !== Number(id));
+      if (plan.id === Number(id)) plan = NEW_PLAN(me);
+      draw();
+    },
     async delete(id) {
       try { await keep(sb.from('gm_trades').delete().eq('id', Number(id))); } catch { return; }
       data.trades = data.trades.filter((t) => t.id !== Number(id));
@@ -253,11 +442,36 @@ export function drawOffice(root, sub, h) {
     },
   };
   root.onclick = (e) => { const b = e.target.closest('[data-do]'); if (b) acts[b.dataset.do](b.dataset.id, b); };
-  root.onchange = (e) => { const t = data.targets.find((y) => y.player === Number(e.target.dataset.note)); if (t?.timer) saveNote(t); };
+  root.onchange = (e) => {
+    if (e.target.dataset.amount) e.target.value = plan.signings.find((s) => s.player === Number(e.target.dataset.amount)).annual;
+    const row = e.target.closest('.omax');
+    if (row) {
+      const price = row.querySelector('[data-max]'), len = row.querySelector('[data-len]');
+      const pid = Number(price.dataset.max), annual = Math.round(Number(price.value));
+      if (annual >= 1) prices.players[pid] = [annual, Number(len.value)];
+      else if (prices.players[pid]) delete prices.players[pid];
+      else return;
+      savePrices();
+      // after a price, wait until they leave the row so they can set the years; a change of years moves the player now
+      if (e.target === len) { moved = null; settle(pid); } else moved = pid;
+      return;
+    }
+    if (e.target.dataset.low) {
+      // moving one range's start pushes its neighbors so they never overlap
+      const r = Number(e.target.dataset.low), { lows } = prices;
+      lows[r] = Math.max(r + 1, Math.round(Number(e.target.value)) || lows[r]);
+      for (let i = r + 1; i < lows.length; i++) lows[i] = Math.max(lows[i], lows[i - 1] + 1);
+      for (let i = r - 1; i > 0; i--) lows[i] = Math.min(lows[i], lows[i + 1] - 1);
+      savePrices();
+      redrawPlan();
+      return;
+    }
+    const t = data.targets.find((y) => y.player === Number(e.target.dataset.note)); if (t?.timer) saveNote(t);
+  };
   root.onsubmit = (e) => e.preventDefault();
   root.oninput = (e) => {
     const x = e.target;
-    if (x.dataset.note) { 
+    if (x.dataset.note) {
       const t = data.targets.find((y) => y.player === Number(x.dataset.note));
       t.note = x.value;
       clearTimeout(t.timer);
@@ -265,6 +479,17 @@ export function drawOffice(root, sub, h) {
     } else if (x.dataset.cash) {
       trade[x.dataset.cash][x.dataset.year] = Math.max(0, Math.round(Number(x.value) || 0));
       refreshTrade();
+    } else if (x.dataset.amount) {
+      const s = plan.signings.find((y) => y.player === Number(x.dataset.amount));
+      s.annual = Math.max(1, Math.round(Number(x.value) || 1));
+      root.querySelector(`[data-sign="${s.player}"] .onotes`).innerHTML = offerNote(s);
+      refreshPlan();
+    } else if (x.id === 'oplanname') {
+      plan.name = x.value;
+    } else if (x.id === 'opooltext' || x.id === 'opoolsort') {
+      pool[x.id === 'opooltext' ? 'text' : 'sort'] = x.value;
+      el('opoollist').innerHTML = poolHtml();
+      needPoints();
     } else if (x.id === 'opartner') {
       trade = { ...trade, partner: Number(x.value) || null, get: [], cashIn: {} };
       draw();

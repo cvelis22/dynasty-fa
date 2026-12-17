@@ -2,7 +2,7 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 import { SUPABASE_URL, SUPABASE_KEY, LEAGUE_NAME, MONEY } from './config.js?v=23';
 import { ICONS, SILHOUETTE } from './icons.js?v=28';
 import { fetchSleeper, compareSleeper, fetchMoves, findPickups, readTrade, tradeImpact, releaseCost, fetchDraftOrderData, draftOrder, fetchSeason, seasonStandings } from './sleeper.js?v=42';
-import { drawOffice } from './office.js?v=43';
+import { drawOffice } from './office.js?v=44';
 import { ROOKIES } from './rookies.js?v=26';
 import { GOLD_DEFS, TROPHIES, swettsCup } from './trophies.js?v=36';
 
@@ -974,7 +974,7 @@ const teamTabs = (base, sub, own) => `
 async function viewOffice(sub) {
   const left = leftScreen();
   await Promise.all([loadLeague(), loadSettings()]);
-  const [contracts, picks, capYears, players, block, targets, trades] = await Promise.all([
+  const [contracts, picks, capYears, players, block, targets, trades, plans, prices, auctions] = await Promise.all([
     q(sb.from('contracts').select('*,player:players(name,position,nfl_team,age,sleeper_id,rookie_year)')),
     q(sb.from('draft_picks').select('*')),
     q(sb.from('team_cap_years').select('*').order('season')),
@@ -982,11 +982,14 @@ async function viewOffice(sub) {
     q(sb.from('trade_block').select('contract_id,pick_id')),
     q(sb.from('gm_targets').select('player_id,note').order('created_at')),
     q(sb.from('gm_trades').select('*').order('created_at', { ascending: false })),
+    q(sb.from('gm_plans').select('*').order('created_at', { ascending: false })),
+    q(sb.from('gm_prices').select('lows,players')),
+    q(sb.from('auctions').select(AUCTION_SELECT).eq('status', 'open')),
   ]);
   if (left()) return;
   app.innerHTML = `${orgHead(S.myTeam)}${teamTabs('#/org', 'office', true)}<div id="office"></div>`;
   drawOffice(document.getElementById('office'), sub || '', {
-    esc, money, pos, headshot, dealText, pickName, dealEnd, isTaxi, capBar, capFor, toast, contracts, picks, capYears, players, block, targets, trades, sb, q, sleeperLeague: S.settings.sleeper_league_id,
+    esc, money, pos, headshot, dealText, pickName, dealEnd, isTaxi, capBar, capFor, toast, contracts, picks, capYears, players, block, targets, trades, plans, prices: prices[0], auctions, sb, q, maxYears: S.settings.max_years, sleeperLeague: S.settings.sleeper_league_id,
     teams: S.teams, caps: S.caps, season: S.settings.season, me: myTeamId(),
   });
 }
