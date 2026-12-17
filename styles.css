@@ -559,7 +559,8 @@ button.sresult:hover { border-color: var(--accent); }
 .rsource a { text-decoration: underline; }
 
 /* League tab: trade block, salary tables, trophy room */
-.ltabs a { flex: auto; font-size: .67rem; letter-spacing: 0; }
+.ltabs a { flex: auto; display: grid; place-items: center; font-size: .72rem; line-height: 1.15; letter-spacing: 0; }
+@media (max-width: 639px) { .ltabs a { flex: 1 1 0; white-space: normal; padding: 8px 2px; } }
 @media (min-width: 640px) { .ltabs a { font-size: .92rem; } }
 .wideonly { display: none; }
 @media (min-width: 640px) { .wideonly { display: table-cell; } .phoneonly { display: none; } }

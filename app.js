@@ -263,13 +263,14 @@ function route() {
   if (tab === 'commish' && !S.me.is_commissioner) tab = 'nicetry';
   if (tab === 'my') parts[1] = 'my';
   if (tab === 'a') { popup = Number(parts[1]); tab = 'center'; parts[1] = 'live'; }
+  if (['depth', 'team', 'teams'].includes(tab)) parts[1] ||= 'rosters';
   tab = OLD_TABS[tab] || tab;
   if (modalId && popup !== modalId) closeAuction();
   S.live = null;
   routeId++;
   const views = {
     center: () => (parts[1] === 'draft' ? viewDraft(parts[2]) : parts[1] === 'my' ? viewMy() : viewAuctions(parts[1] || 'live')),
-    league: () => (Number(parts[1]) ? viewTeam(Number(parts[1]), parts[2]) : (LEAGUE_VIEWS[parts[1]] || viewLeague)(parts[2])),
+    league: () => (Number(parts[1]) ? viewTeam(Number(parts[1]), parts[2]) : (LEAGUE_VIEWS[parts[1]] || viewStandings)(parts[2])),
     org: () => viewTeam(myTeamId(), parts[1]),
     alerts: viewAlerts,
     settings: () => viewSettings(parts[1]),
@@ -277,8 +278,8 @@ function route() {
   };
   if (!views[tab]) tab = 'center';
   document.body.classList.toggle('madden', tab === 'center');
-  document.body.classList.toggle('wide', (tab === 'league' && !parts[1]) || (tab === 'center' && parts[1] === 'draft' && parts[2] === 'rankings'));
-  document.body.classList.toggle('teamwide', tab === 'org' || (tab === 'league' && !!parts[1]));
+  document.body.classList.toggle('wide', (tab === 'league' && parts[1] === 'rosters') || (tab === 'center' && parts[1] === 'draft' && parts[2] === 'rankings'));
+  document.body.classList.toggle('teamwide', tab === 'org' || (tab === 'league' && parts[1] !== 'rosters'));
   renderNav(tab === 'nicetry' ? 'settings' : tab);
   window.scrollTo(0, 0);
   const left = leftScreen();
@@ -971,7 +972,7 @@ async function viewTeam(teamId, sub) {
   app.innerHTML = `
     ${own ? `<div class="orghead"><span class="orgbadge">${ICONS.shield}</span><div><span class="orgtag">MY ORGANIZATION</span><h1>${esc(t.name)}</h1></div></div>` : `
     <div class="dtoolbar">
-      <a class="dback" href="#/league" aria-label="Back to League">‹</a>
+      <a class="dback" href="#/league/rosters" aria-label="Back to League Rosters">‹</a>
       <select class="teamselect" id="depthTeam">
         ${teams.map((x) => `<option value="${x.id}" ${x.id === t.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
       </select>
@@ -1054,7 +1055,7 @@ function depthHtml(contracts, allPicks) {
 // top of every League page
 const leagueHead = (sub) => `
     <div class="dtoolbar"><h1 class="ltitle">League</h1></div>
-    <div class="mtabs ltabs">${[['', 'DEPTH'], ['standings', 'STANDINGS'], ['block', 'TRADE BLOCK'], ['salary', 'SALARIES'], ['trophies', 'TROPHIES']]
+    <div class="mtabs ltabs">${[['', 'STANDINGS'], ['rosters', 'LEAGUE ROSTERS'], ['block', 'TRADE BLOCK'], ['salary', 'SALARIES'], ['trophies', 'HALL OF RECORDS']]
     .map(([k, label]) => `<a href="#/league${k && `/${k}`}" class="${k === sub ? 'on' : ''}">${label}</a>`).join('')}</div>`;
 
 async function viewLeague() {
@@ -1086,7 +1087,7 @@ async function viewLeague() {
       </div>`;
   };
   app.innerHTML = `
-    ${leagueHead('')}
+    ${leagueHead('rosters')}
     <div class="lboard">${teams.map(col).join('')}</div>`;
 }
 
@@ -1347,7 +1348,7 @@ let trophySeason = null;
 let histSort = ['pct', -1]; // column, direction
 const nameKey = (n) => String(n || '').toLowerCase().replace(/[^a-z]/g, '');
 
-// what Standings and Trophies share: the seasons on file, and who won each one
+// what Standings and the Hall of Records share: the seasons on file, and who won each one
 async function loadSeasons() {
   await Promise.all([loadLeague(), loadSettings()]);
   const [teams, awards, players] = await Promise.all([
@@ -1384,7 +1385,7 @@ async function viewStandings() {
   const { teams, byRoster, nameIn, seasons, champion } = await loadSeasons();
   if (left()) return;
   const season = seasons[0];
-  if (!season) { app.innerHTML = `${leagueHead('standings')}<p class="empty">No seasons yet.</p>`; return; }
+  if (!season) { app.innerHTML = `${leagueHead('')}<p class="empty">No seasons yet.</p>`; return; }
   const draw = (all, err) => {
     const st = all[season];
     const champ = champion(season, all);
@@ -1396,7 +1397,7 @@ async function viewStandings() {
     };
     const GROUPS = [['playoff', 'Playoffs'], ['consolation', 'Consolation bracket'], ['out', 'Missed both']];
     app.innerHTML = `
-      ${leagueHead('standings')}${GOLD_DEFS}
+      ${leagueHead('')}${GOLD_DEFS}
       <div class="cup ${champ.name ? 'won' : ''}">
         <div class="cupart">${swettsCup(champ.name, champ.name && season)}</div>
         <div class="cuptext"><span>${season} SWETTS CUP</span><b>${esc(champ.name || 'To be decided')}</b>
@@ -1413,7 +1414,7 @@ async function viewStandings() {
   if (!left()) draw(all, err);
 }
 
-// ---------- League: Trophies ----------
+// ---------- League: Hall of Records ----------
 async function viewTrophies() {
   const left = leftScreen();
   const { teams, awards, players, byRoster, nameIn, seasons, champion } = await loadSeasons();
@@ -1545,7 +1546,7 @@ async function viewTrophies() {
   if (!left()) draw();
 }
 
-const LEAGUE_VIEWS = { block: viewBlock, salary: viewSalaries, standings: viewStandings, trophies: viewTrophies };
+const LEAGUE_VIEWS = { rosters: viewLeague, block: viewBlock, salary: viewSalaries, standings: viewStandings, trophies: viewTrophies };
 
 // Commish -> Awards: Cole and Aidan enter the winners. Only what changed is saved, so two people can fill it in.
 async function cAwards(body) {
